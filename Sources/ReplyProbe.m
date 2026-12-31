@@ -8,7 +8,7 @@
 #import "RPVoice.h"
 #import "RPReplyBar.h"
 
-static NSString *const RPVersion = @"0.8.36";
+static NSString *const RPVersion = @"0.8.37";
 static NSString *RPCustomGenerationBase(void) {
     NSString *base=[NSUserDefaults.standardUserDefaults stringForKey:@"rp.baseURL"];
     return base ?: @"";
@@ -477,6 +477,7 @@ static NSString *RPStyleInstruction(NSString *style) {
 
 @interface RPSettings : UITableViewController
 @property(nonatomic, copy) NSString *session;
+@property(nonatomic, strong) UISwitch *autoVoiceTranscription;
 @property(nonatomic, strong) NSArray<UITextField *> *fields;
 @property(nonatomic, strong) UISegmentedControl *protocolChoice;
 @property(nonatomic, strong) UITextField *generationBase;
@@ -519,29 +520,38 @@ static NSString *RPStyleInstruction(NSString *style) {
     self.generationBase.font=self.fields.firstObject.font;
     self.protocolChoice = [[UISegmentedControl alloc] initWithItems:@[@"Chat",@"Responses"]];
     self.protocolChoice.selectedSegmentIndex = [d boolForKey:@"rp.responses"] ? 1 : 0;
+    self.autoVoiceTranscription=[UISwitch new];
+    self.autoVoiceTranscription.on=self.session.length && [d boolForKey:[@"rp.autoVoice." stringByAppendingString:self.session]];
+    [self.autoVoiceTranscription addTarget:self action:@selector(autoVoiceChanged:) forControlEvents:UIControlEventValueChanged];
 }
-- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView { return 2; }
+- (void)autoVoiceChanged:(UISwitch *)sender {
+    if (!self.session.length) { sender.on=NO; return; }
+    [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:[@"rp.autoVoice." stringByAppendingString:self.session]];
+}
+- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView { return 3; }
 - (NSInteger)tableView:(__unused UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@4,@1][section] integerValue];
+    return [@[@1,@4,@1][section] integerValue];
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @[@"模型服务", @"回复风格"][section];
+    return @[@"使用说明", @"模型服务", @"回复风格"][section];
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 1) return @"通用语气偏好适用于所有会话。在聊天建议栏可另选当前会话的风格，下次生成时生效。";
+    if (section == 0) return @"自动转写仅在当前聊天内对可见语音触发微信转文字；开启后微信会处理语音，是否联网由微信决定。建议栏的语音转写文字才会进入模型上下文。回到后台会关闭建议并清空历史缓存。";
+    if (section == 2) return @"通用语气偏好适用于所有会话。在聊天建议栏可另选当前会话的风格，下次生成时生效。";
     return nil;
 }
 - (UITableViewCell *)tableView:(__unused UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    if (path.section == 0) {
+    if (path.section == 0) { cell.textLabel.text=@"自动转写当前聊天语音"; cell.textLabel.numberOfLines=0; cell.accessoryView=self.autoVoiceTranscription; return cell; }
+    if (path.section == 1) {
         if (path.row==0) { cell.textLabel.text=@"接口协议"; cell.accessoryView=self.protocolChoice; return cell; }
         UITextField *field=path.row==1 ? self.generationBase : self.fields[path.row-2];
         field.translatesAutoresizingMaskIntoConstraints=NO; [cell.contentView addSubview:field];
         [NSLayoutConstraint activateConstraints:@[[field.leadingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.leadingAnchor],[field.trailingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.trailingAnchor],[field.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:8],[field.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-8]]];
         return cell;
     }
-    else if (path.section == 1) {
+    else if (path.section == 2) {
         UITextField *field = self.fields[2];
         field.translatesAutoresizingMaskIntoConstraints = NO;
         [cell.contentView addSubview:field];
