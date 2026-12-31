@@ -10,7 +10,7 @@
 #import "RPReplyBar.h"
 #import "RPBuiltinConfig.h"
 
-static NSString *const RPVersion = @"0.8.32";
+static NSString *const RPVersion = @"0.8.33";
 static NSString *const RPAntDigitalBase = @"https://maas-api.antdigital.com/v1";
 static NSString *const RPBuiltinProviderPreference = @"rp.builtinProvider";
 static NSString *RPBuiltinProvider(void) {
@@ -509,8 +509,6 @@ static NSString *RPPrivacyDeclaration(void) {
 @property(nonatomic, strong) NSArray<UITextField *> *fields;
 @property(nonatomic, strong) UISegmentedControl *protocolChoice;
 @property(nonatomic, strong) UISegmentedControl *sourceChoice;
-@property(nonatomic, strong) RPJevClient *testClient;
-@property(nonatomic, copy) NSString *testStatus;
 @property(nonatomic, strong) UILabel *heroTitle;
 @property(nonatomic, strong) UILabel *heroDetail;
 @property(nonatomic, strong) UITextField *generationBase;
@@ -613,16 +611,14 @@ static NSString *RPPrivacyDeclaration(void) {
 }
 - (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView { return 4; }
 - (NSInteger)tableView:(__unused UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section==1 && self.sourceChoice.selectedSegmentIndex==0) return 5;
-    return [@[@2,@6,@1,@2][section] integerValue];
+    if (section==1 && self.sourceChoice.selectedSegmentIndex==0) return 4;
+    return [@[@2,@5,@1,@2][section] integerValue];
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     return @[@"使用说明", @"模型服务", @"回复风格", @"诊断与帮助"][section];
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"自动转写仅在当前聊天内对可见语音触发微信转文字；开启后微信会处理语音，是否联网由微信决定。建议栏的语音转写文字才会进入模型上下文。回到后台会关闭建议并清空历史缓存。";
-    if (section == 1 && self.sourceChoice.selectedSegmentIndex == 0) return [RPBuiltinProviderConfig(self.builtinProvider)[@"genKey"] length] ? [NSString stringWithFormat:@"内置服务共用每日 %lu 次，今日已用 %lu 次。测试连接不计次，北京时间零点重置。",(unsigned long)RPUsageLimit,(unsigned long)RPUsageCount()] : @"此内置服务缺少打包密钥，请切换服务，或重新打包。";
-    if (section == 1) return @"可填写 HTTPS 根地址、版本前缀或与协议匹配的完整接口地址。测试连接会使用当前设置发送固定文本，服务商可能计费。";
     if (section == 2) return @"通用语气偏好适用于所有会话。在聊天建议栏可另选当前会话的风格，下次生成时生效。";
     return nil;
 }
@@ -664,17 +660,13 @@ static NSString *RPPrivacyDeclaration(void) {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     BOOL builtin = self.sourceChoice.selectedSegmentIndex == 0;
-    if (path.section == 1 && builtin && path.row>=3) {
-        cell.textLabel.text=@[@"注册七牛云 · 邀请链接",@"蚂蚁数字科技 · 邀请链接"][path.row-3];
+    if (path.section == 1 && builtin && path.row>=2) {
+        cell.textLabel.text=@[@"注册七牛云 · 邀请链接",@"蚂蚁数字科技 · 邀请链接"][path.row-2];
         cell.textLabel.textColor=UIColor.systemBlueColor; cell.textLabel.numberOfLines=0;
         cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator; return cell;
     }
     if (path.section == 1 && path.row == 0) {
         cell.textLabel.text = @"生成服务来源"; cell.accessoryView = self.sourceChoice; return cell;
-    }
-    if ([path isEqual:[self testPath]]) {
-        cell.textLabel.text=self.testStatus ?: @"测试连接"; cell.textLabel.numberOfLines=0;
-        cell.textLabel.textColor=UIColor.systemBlueColor; cell.selectionStyle=UITableViewCellSelectionStyleDefault; return cell;
     }
     if (path.section == 1 && builtin) {
         NSDictionary *config=RPBuiltinProviderConfig(self.builtinProvider);
@@ -708,13 +700,12 @@ static NSString *RPPrivacyDeclaration(void) {
     return cell;
 }
 - (void)tableView:(__unused UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
-    if (path.section == 1 && self.sourceChoice.selectedSegmentIndex == 0 && path.row>=3) {
-        NSString *link=@[@"https://s.qiniu.com/eieM3i",@"https://maas.antdigital.com/invite/SJEZC2HZ"][path.row-3];
+    if (path.section == 1 && self.sourceChoice.selectedSegmentIndex == 0 && path.row>=2) {
+        NSString *link=@[@"https://s.qiniu.com/eieM3i",@"https://maas.antdigital.com/invite/SJEZC2HZ"][path.row-2];
         [UIApplication.sharedApplication openURL:[NSURL URLWithString:link] options:@{} completionHandler:nil]; return;
     }
-    if ([path isEqual:[self testPath]]) { [self testConnection]; return; }
-    if (path.section == 1 && path.row == 2 && self.sourceChoice.selectedSegmentIndex == 0) {
-        UIAlertController *picker=[UIAlertController alertControllerWithTitle:@"切换内置服务" message:@"测试使用当前选择，点击保存后应用到回复建议。" preferredStyle:UIAlertControllerStyleAlert];
+    if (path.section == 1 && path.row == 1 && self.sourceChoice.selectedSegmentIndex == 0) {
+        UIAlertController *picker=[UIAlertController alertControllerWithTitle:@"切换内置服务" message:@"选择后点击保存，应用到回复建议。" preferredStyle:UIAlertControllerStyleAlert];
         for (NSString *provider in @[@"antdigital",@"qiniu"]) {
             NSString *title=RPBuiltinProviderName(provider);
             if (![RPBuiltinProviderConfig(provider)[@"genKey"] length]) title=[title stringByAppendingString:@"（未配置 Key）"];
@@ -750,10 +741,8 @@ static NSString *RPPrivacyDeclaration(void) {
     [self presentViewController:a animated:YES completion:nil];
 }
 - (void)sourceChanged {
-    [self.testClient cancel]; self.testClient = nil; self.testStatus = nil;
     [self.tableView reloadData];
 }
-- (NSIndexPath *)testPath { return [NSIndexPath indexPathForRow:self.sourceChoice.selectedSegmentIndex == 0 ? 1 : 5 inSection:1]; }
 - (NSString *)enteredGenerationBase {
     return [self.generationBase.text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 }
@@ -764,35 +753,6 @@ static NSString *RPPrivacyDeclaration(void) {
     BOOL sameServer=[savedURL.host.lowercaseString isEqualToString:newURL.host.lowercaseString] &&
         [(savedURL.port ?: @443) isEqual:(newURL.port ?: @443)];
     return sameServer ? RPReadKey(@"actor-key") : @"";
-}
-- (void)testConnection {
-    if (self.testClient) return;
-    [self.view endEditing:YES];
-    NSCharacterSet *trim = NSCharacterSet.whitespaceAndNewlineCharacterSet;
-    NSString *base=[self enteredGenerationBase];
-    NSDictionary *config = @{@"genBase":base,
-        @"genModel":[self.fields[0].text ?: @"" stringByTrimmingCharactersInSet:trim],
-        @"genKey":[self.fields[1].text ?: @"" stringByTrimmingCharactersInSet:trim],
-        @"actorKey":[self savedActorKeyForBase:base],@"responses":@(self.protocolChoice.selectedSegmentIndex == 1)};
-    if (self.sourceChoice.selectedSegmentIndex == 0) {
-        config = RPBuiltinProviderConfig(self.builtinProvider);
-        if (![config[@"genKey"] length]) { [self message:@"此内置服务未配置 Key，请切换服务或重新打包。"]; return; }
-    }
-    NSURL *url = RPGenerationURL(config[@"genBase"],[config[@"responses"] boolValue]);
-    if (!url) { [self message:@"请填写有效的 HTTPS 服务器地址，并确认地址与所选接口协议匹配。"]; return; }
-    NSString *endpoint = url.absoluteString;
-    self.testStatus = @"正在测试连接…";
-    [self.tableView reloadRowsAtIndexPaths:@[[self testPath]] withRowAnimation:UITableViewRowAnimationNone];
-    self.testClient = [[RPJevClient alloc] initWithConfig:config];
-    __weak RPSettings *weakSelf = self;
-    [self.testClient testConnection:^(BOOL success, NSString *message) {
-        RPSettings *strongSelf = weakSelf;
-        if (!strongSelf) return;
-        [strongSelf.testClient cancel]; strongSelf.testClient = nil;
-        strongSelf.testStatus = success ? @"测试连接：成功（点击重试）" : @"测试连接：失败（点击重试）";
-        [strongSelf.tableView reloadRowsAtIndexPaths:@[[strongSelf testPath]] withRowAnimation:UITableViewRowAnimationNone];
-        [strongSelf message:[NSString stringWithFormat:@"%@\n\n请求地址：%@",message,endpoint]];
-    }];
 }
 - (void)save {
     BOOL custom = self.sourceChoice.selectedSegmentIndex == 1;
@@ -820,7 +780,6 @@ static NSString *RPPrivacyDeclaration(void) {
     [self message:@"配置已保存。打开聊天页回复助手，检查上下文后点击生成建议。"];
 }
 - (void)close {
-    [self.testClient cancel]; self.testClient=nil;
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 @end
