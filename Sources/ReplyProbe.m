@@ -8,7 +8,7 @@
 #import "RPVoice.h"
 #import "RPReplyBar.h"
 
-static NSString *const RPVersion = @"0.8.38";
+static NSString *const RPVersion = @"0.8.39";
 static NSString *RPCustomGenerationBase(void) {
     NSString *base=[NSUserDefaults.standardUserDefaults stringForKey:@"rp.baseURL"];
     return base ?: @"";
@@ -450,7 +450,7 @@ static NSString *RPStyleInstruction(NSString *style) {
 - (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView { return self.groups.count; }
 - (NSInteger)tableView:(__unused UITableView *)tableView numberOfRowsInSection:(NSInteger)section { return self.groups[section].count; }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return section==0 ? @"常用风格" : @"JEV 话术";
+    return section==0 ? @"常用风格" : @"进阶话术";
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     return section==0 ? @"所选风格会在下次生成时生效。" : nil;
@@ -472,7 +472,14 @@ static NSString *RPStyleInstruction(NSString *style) {
     if (self.onSelect) self.onSelect(self.groups[path.section][path.row]);
     [self close];
 }
-- (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    if (self.navigationController.viewControllers.count > 1) self.navigationItem.rightBarButtonItem=nil;
+}
+- (void)close {
+    if (self.navigationController.viewControllers.count > 1) [self.navigationController popViewControllerAnimated:YES];
+    else [self dismissViewControllerAnimated:YES completion:nil];
+}
 @end
 
 @interface RPSettings : UITableViewController
@@ -482,6 +489,7 @@ static NSString *RPStyleInstruction(NSString *style) {
 @property(nonatomic, strong) UISegmentedControl *protocolChoice;
 @property(nonatomic, strong) UITextField *generationBase;
 @property(nonatomic, copy) void (^onContext)(UIViewController *presenter);
+@property(nonatomic, copy) void (^onStyleChanged)(NSString *name);
 @end
 @implementation RPSettings
 - (void)viewDidLoad {
@@ -531,18 +539,19 @@ static NSString *RPStyleInstruction(NSString *style) {
 }
 - (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView { return 3; }
 - (NSInteger)tableView:(__unused UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@2,@4,@1][section] integerValue];
+    return [@[@2,@4,@2][section] integerValue];
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     return @[@"使用说明", @"模型服务", @"回复风格"][section];
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"自动转写仅在当前聊天内对可见语音触发微信转文字；开启后微信会处理语音，是否联网由微信决定。建议栏的语音转写文字才会进入模型上下文。回到后台会关闭建议并清空历史缓存。";
-    if (section == 2) return @"通用语气偏好适用于所有会话。在聊天建议栏可另选当前会话的风格，下次生成时生效。";
+    if (section == 2) return @"通用语气偏好适用于所有会话。当前会话风格在这里选择，下次生成时生效。";
     return nil;
 }
 - (UITableViewCell *)tableView:(__unused UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
-    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+    UITableViewCellStyle cellStyle = (path.section == 2 && path.row == 0) ? UITableViewCellStyleValue1 : UITableViewCellStyleDefault;
+    UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:cellStyle reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     if (path.section == 0) {
         if (path.row == 0) { cell.textLabel.text=@"自动转写当前聊天语音"; cell.textLabel.numberOfLines=0; cell.accessoryView=self.autoVoiceTranscription; return cell; }
@@ -553,6 +562,16 @@ static NSString *RPStyleInstruction(NSString *style) {
         UITextField *field=path.row==1 ? self.generationBase : self.fields[path.row-2];
         field.translatesAutoresizingMaskIntoConstraints=NO; [cell.contentView addSubview:field];
         [NSLayoutConstraint activateConstraints:@[[field.leadingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.leadingAnchor],[field.trailingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.trailingAnchor],[field.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:8],[field.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-8]]];
+        return cell;
+    }
+    else if (path.section == 2 && path.row == 0) {
+        cell.textLabel.text=@"当前会话风格";
+        cell.detailTextLabel.text=RPStyleName(self.session);
+        cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
+        cell.selectionStyle=UITableViewCellSelectionStyleDefault;
+        cell.accessibilityLabel=@"当前会话风格";
+        cell.accessibilityValue=RPStyleName(self.session);
+        cell.accessibilityHint=@"所选风格用于下一次生成";
         return cell;
     }
     else if (path.section == 2) {
@@ -566,6 +585,23 @@ static NSString *RPStyleInstruction(NSString *style) {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
     [tableView deselectRowAtIndexPath:path animated:YES];
     if (path.section == 0 && path.row == 1 && self.onContext) self.onContext(self);
+    if (path.section == 2 && path.row == 0) [self chooseStyle];
+}
+- (void)chooseStyle {
+    if (!self.session.length) { [self message:@"未识别当前会话，无法选择会话风格。"]; return; }
+    NSString *session=self.session;
+    RPStylePicker *picker=[[RPStylePicker alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    picker.groups=RPStyleGroups();
+    picker.selectedStyle=RPStyleName(session);
+    __weak RPSettings *weakSelf=self;
+    picker.onSelect=^(NSString *name) {
+        if ([name isEqualToString:RPStyleName(session)]) return;
+        [NSUserDefaults.standardUserDefaults setObject:name forKey:[@"rp.style." stringByAppendingString:session]];
+        RPSettings *settings=weakSelf;
+        [settings.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:0 inSection:2]] withRowAnimation:UITableViewRowAnimationNone];
+        if (settings.onStyleChanged) settings.onStyleChanged(name);
+    };
+    [self.navigationController pushViewController:picker animated:YES];
 }
 - (void)message:(NSString *)message {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"回复助手" message:message preferredStyle:UIAlertControllerStyleAlert];
@@ -737,7 +773,6 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
     self.replyBar.onRefresh=^{ [weakSelf generateInline:YES]; };
     self.replyBar.onSettings=^{ [weakSelf settings]; };
     self.replyBar.onUnlock=^{ [weakSelf unlockChat]; };
-    self.replyBar.onStyle=^{ [weakSelf chooseStyle]; };
     self.replyBar.onSend=^(NSString *text) { [weakSelf sendSuggestion:text]; };
     self.replyBar.onSelect=^(NSString *text) {
         RPProbe *probe=weakSelf; UIViewController *chat=probe.chat; UITextView *editor=RPComposer(chat);
@@ -814,7 +849,6 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
             if(cached[@"records"]) self.histories[route]=cached[@"records"];
         }
         [self.replyBar showReplies:self.inlineReplies status:@"收到新消息后自动生成，也可以点换一批。" busy:NO];
-        [self.replyBar setStyleName:RPStyleName(route)];
     }
     self.routeSession = route;
     if (self.chat != chat) { self.chat = chat; self.focused = nil; self.messageSummary = nil; }
@@ -1063,29 +1097,6 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
         else [probe.replyBar showGenerationFailure:status];
     }];
 }
-- (void)chooseStyle {
-    UIViewController *chat=self.chat;
-    NSString *session=RPSession(chat);
-    if (!self.inlineEnabled || self.inlineBusy || !session.length || self.replyPanelModal || !chat.view.window || chat.presentedViewController) return;
-    NSUInteger epoch=self.routeEpoch;
-    RPStylePicker *picker=[[RPStylePicker alloc] initWithStyle:UITableViewStyleInsetGrouped];
-    picker.groups=RPStyleGroups();
-    picker.selectedStyle=RPStyleName(session);
-    __weak RPProbe *weakSelf=self;
-    picker.onSelect=^(NSString *name) {
-        RPProbe *probe=weakSelf;
-        if (!probe || !RPBoundSessionMatches(session,RPSession(probe.chat),epoch,probe.routeEpoch)) return;
-        if ([name isEqualToString:RPStyleName(session)]) return;
-        [NSUserDefaults.standardUserDefaults setObject:name forKey:[@"rp.style." stringByAppendingString:session]];
-        [probe.replyBar setStyleName:name];
-        probe.inlineReplies=@[];
-        [probe.replyBar showReplies:@[] status:@"已切换回复风格，点「换一批」生成新建议。" busy:NO];
-    };
-    UINavigationController *sheet=[[UINavigationController alloc] initWithRootViewController:picker];
-    sheet.modalPresentationStyle=UIModalPresentationFormSheet;
-    self.replyPanelModal=sheet;
-    [chat presentViewController:sheet animated:YES completion:nil];
-}
 - (void)sendSuggestion:(NSString *)text {
     UIViewController *chat=self.chat; UITextView *editor=RPComposer(chat); NSString *session=RPSession(chat); NSUInteger epoch=self.routeEpoch;
     if (!self.inlineEnabled || !RPBoundSessionMatches(self.inlineSession,session,self.inlineEpoch,epoch)) return;
@@ -1132,6 +1143,11 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
     settings.session=RPSession(self.chat);
     __weak RPProbe *weakSelf=self;
     settings.onContext=^(UIViewController *presenter) { [weakSelf readMessagesFrom:presenter]; };
+    settings.onStyleChanged=^(__unused NSString *name) {
+        RPProbe *probe=weakSelf; if (!probe) return;
+        probe.inlineReplies=@[];
+        [probe.replyBar showReplies:@[] status:@"已切换回复风格，点「换一批」生成新建议。" busy:NO];
+    };
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:settings];
     UINavigationBarAppearance *appearance=[UINavigationBarAppearance new];
     [appearance configureWithOpaqueBackground];

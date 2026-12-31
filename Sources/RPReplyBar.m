@@ -1,7 +1,6 @@
 #import "RPReplyBar.h"
 @interface RPReplyBar ()
 @property(nonatomic,strong) UIButton *compact;
-@property(nonatomic,strong) UIButton *style;
 @property(nonatomic,strong) UILabel *title;
 @property(nonatomic,strong) NSArray<UIButton *> *choices;
 @property(nonatomic,strong) UIButton *refresh;
@@ -46,9 +45,6 @@
         self.footerHint=[UILabel new]; self.footerHint.text=@"点击填入 · 长按可发送"; self.footerHint.font=[UIFont systemFontOfSize:10]; self.footerHint.textColor=UIColor.secondaryLabelColor; [self addSubview:self.footerHint];
         self.usage=[UILabel new]; self.usage.font=[UIFont systemFontOfSize:10]; self.usage.textColor=UIColor.secondaryLabelColor; self.usage.textAlignment=NSTextAlignmentRight; self.usage.lineBreakMode=NSLineBreakByTruncatingTail; [self addSubview:self.usage];
         self.unlock=[self action:@"解锁畅聊" selector:@selector(unlockTapped)]; self.unlock.titleLabel.font=[UIFont systemFontOfSize:11 weight:UIFontWeightSemibold]; self.unlock.tintColor=UIColor.systemBlueColor; self.unlock.accessibilityLabel=@"配置自定义服务以解锁畅聊";
-        self.style=[self action:@"自然" selector:@selector(styleTapped)];
-        self.style.titleLabel.font=[UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
-        self.style.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeft;
         self.refresh=[self action:@"换一批" selector:@selector(refreshTapped)];
         self.refresh.contentHorizontalAlignment=UIControlContentHorizontalAlignmentRight;
         self.settings=[self iconAction:@"gearshape" label:@"设置" selector:@selector(settingsTapped)];
@@ -90,17 +86,10 @@
     button.accessibilityLabel=label;
     return button;
 }
-- (void)setStyleName:(NSString *)name {
-    [self.style setTitle:[name stringByAppendingString:@"  ▾"] forState:UIControlStateNormal];
-    self.style.accessibilityLabel=@"回复风格";
-    self.style.accessibilityValue=name;
-    self.style.accessibilityHint=@"所选风格用于下一次生成";
-}
 - (void)setUsageText:(NSString *)text { self.usage.text=text; self.usage.accessibilityLabel=text; [self setNeedsLayout]; }
 - (void)longChoice:(UILongPressGestureRecognizer *)gesture { if(gesture.state==UIGestureRecognizerStateBegan) { UIButton *b=(UIButton *)gesture.view; if(b.enabled && b.tag<(NSInteger)self.replies.count && self.onSend) self.onSend(self.replies[b.tag]); } }
 - (void)compactTapped { if(self.onToggle) self.onToggle(YES); }
 - (void)changed { if(self.onToggle) self.onToggle(self.toggle.on); [self setNeedsLayout]; }
-- (void)styleTapped { if(self.onStyle) self.onStyle(); }
 - (void)pick:(UIButton *)b { if(b.tag < (NSInteger)self.replies.count && self.onSelect) self.onSelect(self.replies[b.tag]); }
 - (void)refreshTapped { if(self.onRefresh) self.onRefresh(); }
 - (void)unlockTapped { if(self.onUnlock) self.onUnlock(); }
@@ -112,7 +101,7 @@
 }
 - (CGFloat)preferredHeightForWidth:(CGFloat)width {
     if (!self.toggle.on) return 64;
-    CGFloat chrome = self.replies.count || self.usage.text.length ? 92 : 76;
+    CGFloat chrome = self.replies.count || self.usage.text.length ? 62 : 46;
     return chrome + (self.replies.count ? 50 * self.replies.count : [self stateCardHeightForWidth:width]+4);
 }
 - (void)showGenerationFailure:(NSString *)status {
@@ -135,7 +124,6 @@
     }
     self.refresh.enabled=!busy;
     [self.refresh setTitle:busy ? @"生成中…" : @"换一批" forState:UIControlStateNormal];
-    self.style.enabled=!busy;
     [self setNeedsLayout];
 }
 - (void)showRefreshFailureKeepingReplies:(NSArray<NSString *> *)replies {
@@ -153,7 +141,7 @@
     CGFloat compactWidth=MIN(MAX(0,w-16),MAX(156,ceil(self.compact.intrinsicContentSize.width)));
     self.compact.hidden=expanded;
     self.compact.frame=CGRectMake((w-compactWidth)/2,10,compactWidth,44);
-    self.toggle.hidden=self.title.hidden=self.refresh.hidden=self.settings.hidden=self.style.hidden=!expanded;
+    self.toggle.hidden=self.title.hidden=self.refresh.hidden=self.settings.hidden=!expanded;
     BOOL showsUsage=expanded && self.usage.text.length>0;
     self.usage.hidden=self.unlock.hidden=!showsUsage;
     self.footerHint.hidden=!expanded || !self.replies.count;
@@ -167,16 +155,15 @@
     self.title.frame=CGRectMake(8,0,titleWidth,34);
     self.toggle.center=CGPointMake(CGRectGetMaxX(self.title.frame)+6+CGRectGetWidth(self.toggle.frame)/2,17);
     self.settings.frame=CGRectMake(w-38,2,30,30);
-    self.style.frame=CGRectMake(8,35,MAX(0,w-108),28);
-    self.refresh.frame=CGRectMake(w-92,35,84,28);
+    self.refresh.frame=CGRectMake(w-130,2,84,30);
     for (NSUInteger index=0; index<self.choices.count; index++) {
         UIButton *choice=self.choices[index];
         choice.hidden=!expanded || index>=self.replies.count;
-        choice.frame=CGRectMake(8,68+index*50,MAX(0,w-16),44);
+        choice.frame=CGRectMake(8,38+index*50,MAX(0,w-16),44);
         choice.accessibilityHint=self.lacksTextComposer ? @"切回键盘后可填入或发送" : @"点击填入输入框，长按可直接发送";
     }
     CGFloat cardHeight=[self stateCardHeightForWidth:w];
-    self.stateCard.frame=CGRectMake(8,68,MAX(0,w-16),cardHeight);
+    self.stateCard.frame=CGRectMake(8,38,MAX(0,w-16),cardHeight);
     self.stateIcon.frame=CGRectMake(10,19,24,24);
     self.spinner.center=CGPointMake(22,31);
     CGFloat detailWidth=MAX(0,CGRectGetWidth(self.stateCard.bounds)-54);
