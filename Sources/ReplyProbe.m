@@ -8,7 +8,7 @@
 #import "RPVoice.h"
 #import "RPReplyBar.h"
 
-static NSString *const RPVersion = @"0.8.40";
+static NSString *const RPVersion = @"0.8.41";
 static NSString *RPCustomGenerationBase(void) {
     NSString *base=[NSUserDefaults.standardUserDefaults stringForKey:@"rp.baseURL"];
     return base ?: @"";
@@ -760,6 +760,8 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
 @property(nonatomic, copy) NSString *lastResult;
 @property(nonatomic) NSUInteger routeEpoch;
 @property(nonatomic, copy) NSString *routeSession;
+@property(nonatomic, strong) UIView *attachmentEntry;
+@property(nonatomic, strong) NSMapTable<UIView *, NSDictionary *> *shiftedCells;
 @end
 
 @implementation RPProbe
@@ -790,6 +792,7 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
     [self tick];
 }
 - (void)backgrounded {
+    [self removeAttachmentEntry];
     UINavigationController *modal=self.replyPanelModal;
     if ([modal.viewControllers.firstObject isKindOfClass:RPStylePicker.class]) [modal dismissViewControllerAnimated:NO completion:nil];
     [self restoreMessageSpace];
@@ -856,6 +859,8 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
     BOOL actionSheet = [modal isKindOfClass:UIAlertController.class] && ((UIAlertController *)modal).preferredStyle==UIAlertControllerStyleActionSheet;
     BOOL pluginModal = [modal isKindOfClass:RPAssistant.class] || [modal isKindOfClass:RPSettings.class] || [modal isKindOfClass:RPMessagePreview.class] ||
         [modal.navigationController.viewControllers.firstObject isKindOfClass:RPSettings.class] || ([modal isKindOfClass:UIAlertController.class] && !actionSheet);
+    if (!pluginModal && chat && top == chat) [self updateAttachmentEntryInWindow:window];
+    else [self removeAttachmentEntry];
     [self updateInline:window modal:pluginModal];
     for (UITextView *editor in RPEditors(chat.view)) if (editor.isFirstResponder) self.focused = editor;
 }
@@ -1133,7 +1138,181 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
         if(!wasFocused && p.routeEpoch==epoch) [editor resignFirstResponder];
     });
 }
+
+#pragma mark - Attachment panel entry (5th slot, before 问小微)
+
+- (void)removeAttachmentEntry {
+    [self.attachmentEntry removeFromSuperview];
+    self.attachmentEntry = nil;
+    // Restore any WeChat cells we shifted right, if they are still where we left them.
+    for (UIView *cell in self.shiftedCells.keyEnumerator.allObjects) {
+        NSDictionary *info = [self.shiftedCells objectForKey:cell];
+        if (fabs(cell.frame.origin.x - [info[@"shiftedX"] doubleValue]) < 1) {
+            CGRect frame = cell.frame;
+            frame.origin.x = [info[@"originalX"] doubleValue];
+            cell.frame = frame;
+        }
+    }
+    [self.shiftedCells removeAllObjects];
+}
+
+- (UIView *)attachmentEntryView {
+    if (self.attachmentEntry) return self.attachmentEntry;
+    UIView *entry = [UIView new];
+    entry.tag = 0x5250;
+    entry.accessibilityLabel = @"回复助手";
+    entry.accessibilityTraits = UIAccessibilityTraitButton;
+    UIView *iconBackground = [UIView new];
+    iconBackground.tag = 1;
+    iconBackground.userInteractionEnabled = NO;
+    iconBackground.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+        return traits.userInterfaceStyle == UIUserInterfaceStyleDark
+            ? [UIColor colorWithWhite:1 alpha:0.12] : [UIColor colorWithWhite:0 alpha:0.06];
+    }];
+    iconBackground.layer.cornerRadius = 16;
+    iconBackground.layer.masksToBounds = YES;
+    [entry addSubview:iconBackground];
+    UIImageView *icon = [[UIImageView alloc] initWithImage:
+        [UIImage systemImageNamed:@"text.bubble"
+                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:27 weight:UIImageSymbolWeightRegular]]];
+    icon.tag = 2;
+    icon.userInteractionEnabled = NO;
+    icon.contentMode = UIViewContentModeCenter;
+    icon.tintColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+        return traits.userInterfaceStyle == UIUserInterfaceStyleDark
+            ? [UIColor colorWithWhite:0.92 alpha:1] : [UIColor colorWithWhite:0.15 alpha:1];
+    }];
+    [entry addSubview:icon];
+    UILabel *label = [UILabel new];
+    label.tag = 3;
+    label.text = @"回复助手";
+    label.font = [UIFont systemFontOfSize:13];
+    label.textAlignment = NSTextAlignmentCenter;
+    label.userInteractionEnabled = NO;
+    label.textColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
+        return traits.userInterfaceStyle == UIUserInterfaceStyleDark
+            ? [UIColor colorWithWhite:0.85 alpha:1] : [UIColor colorWithWhite:0.25 alpha:1];
+    }];
+    [entry addSubview:label];
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    button.tag = 4;
+    button.accessibilityLabel = @"回复助手";
+    [button addTarget:self action:@selector(attachmentEntryTapped) forControlEvents:UIControlEventTouchUpInside];
+    [entry addSubview:button];
+    self.attachmentEntry = entry;
+    return entry;
+}
+
+- (void)attachmentEntryTapped {
+    [self removeAttachmentEntry];
+    [self.focused resignFirstResponder];
+    [self.chat.view endEditing:YES];
+    __weak RPProbe *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf settings];
+    });
+}
+
+- (UIView *)attachmentCellForLabel:(UIView *)label rowHeight:(CGFloat)rowHeight window:(UIWindow *)window {
+    UIView *cell = label;
+    while (cell.superview && cell.superview != window &&
+           cell.superview.bounds.size.width < window.bounds.size.width * 0.6 &&
+           cell.superview.bounds.size.height < rowHeight * 1.8) {
+        cell = cell.superview;
+    }
+    return cell;
+}
+
+- (void)shiftAttachmentCellForLabel:(UIView *)label expectedCenterX:(CGFloat)expectedCenterX
+                        columnWidth:(CGFloat)columnWidth rowHeight:(CGFloat)rowHeight window:(UIWindow *)window {
+    if (!label) return;
+    UIView *cell = [self attachmentCellForLabel:label rowHeight:rowHeight window:window];
+    if (!cell.superview) return;
+    if (!self.shiftedCells)
+        self.shiftedCells = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory
+                                                  valueOptions:NSPointerFunctionsStrongMemory];
+    NSDictionary *info = [self.shiftedCells objectForKey:cell];
+    if (info) {
+        // WeChat layout passes may reset the frame; re-apply the shift every scan.
+        CGFloat targetX = [info[@"originalX"] doubleValue] + columnWidth;
+        if (fabs(cell.frame.origin.x - targetX) > 0.5) {
+            CGRect frame = cell.frame;
+            frame.origin.x = targetX;
+            cell.frame = frame;
+            [self.shiftedCells setObject:@{@"originalX": info[@"originalX"], @"shiftedX": @(targetX)} forKey:cell];
+        }
+        return;
+    }
+    CGPoint center = [label convertPoint:CGPointMake(label.bounds.size.width / 2, label.bounds.size.height / 2) toView:window];
+    if (fabs(center.x - expectedCenterX) > columnWidth * 0.6) return;
+    CGFloat originalX = cell.frame.origin.x;
+    CGRect frame = cell.frame;
+    frame.origin.x = originalX + columnWidth;
+    cell.frame = frame;
+    [self.shiftedCells setObject:@{@"originalX": @(originalX), @"shiftedX": @(frame.origin.x)} forKey:cell];
+}
+
+- (void)updateAttachmentEntryInWindow:(UIWindow *)window {
+    if (!window) { [self removeAttachmentEntry]; return; }
+    // Only visible labels in the bottom half count; hidden/offscreen copies of the
+    // panel exist in the window and must never anchor the entry.
+    NSSet<NSString *> *wanted = [NSSet setWithObjects:@"照片", @"拍摄", @"视频通话", @"位置", @"问小微", @"收藏", nil];
+    NSMutableDictionary<NSString *, UIView *> *labels = [NSMutableDictionary dictionary];
+    NSMutableArray<UIView *> *stack = [NSMutableArray arrayWithObject:window];
+    NSUInteger visited = 0;
+    while (stack.count && visited++ < 8000) {
+        UIView *view = stack.lastObject;
+        [stack removeLastObject];
+        if (view == self.attachmentEntry || view == self.replyBar) continue;
+        if (view != window && (view.hidden || view.alpha < 0.05)) continue;
+        NSString *text = nil;
+        if ([view isKindOfClass:UILabel.class]) text = ((UILabel *)view).text;
+        else if ([view isKindOfClass:UIButton.class]) text = ((UIButton *)view).currentTitle;
+        if (!text.length) text = view.accessibilityLabel;
+        if (text.length && [wanted containsObject:text] && view.bounds.size.width > 10) {
+            CGRect rect = [view convertRect:view.bounds toView:window];
+            if (CGRectGetMidY(rect) > window.bounds.size.height * 0.45 &&
+                CGRectGetMidY(rect) < window.bounds.size.height &&
+                CGRectGetMidX(rect) > 0 && CGRectGetMidX(rect) < window.bounds.size.width) {
+                UIView *old = labels[text];
+                if (!old || CGRectGetMidY(rect) > CGRectGetMidY([old convertRect:old.bounds toView:window]))
+                    labels[text] = view;
+            }
+        }
+        [stack addObjectsFromArray:view.subviews];
+    }
+    UIView *firstLabel = labels[@"照片"];
+    UIView *secondLabel = labels[@"拍摄"];
+    if (!firstLabel || !secondLabel || (!labels[@"问小微"] && !labels[@"收藏"])) {
+        [self removeAttachmentEntry];
+        return;
+    }
+    CGPoint firstCenter = [firstLabel convertPoint:CGPointMake(firstLabel.bounds.size.width / 2, firstLabel.bounds.size.height / 2) toView:window];
+    CGPoint secondCenter = [secondLabel convertPoint:CGPointMake(secondLabel.bounds.size.width / 2, secondLabel.bounds.size.height / 2) toView:window];
+    CGFloat columnWidth = fabs(secondCenter.x - firstCenter.x);
+    if (columnWidth < 40 || columnWidth > 160) columnWidth = window.bounds.size.width / 4;
+    CGFloat rowHeight = columnWidth * 1.3;
+
+    // Entry takes slot 5 (row 2, column 1); 问小微 and 收藏 each move one column right.
+    [self shiftAttachmentCellForLabel:labels[@"收藏"] expectedCenterX:firstCenter.x + columnWidth
+                          columnWidth:columnWidth rowHeight:rowHeight window:window];
+    [self shiftAttachmentCellForLabel:labels[@"问小微"] expectedCenterX:firstCenter.x
+                          columnWidth:columnWidth rowHeight:rowHeight window:window];
+
+    UIView *entry = [self attachmentEntryView];
+    CGFloat iconSize = MIN(columnWidth - 28, 64);
+    CGFloat entryY = firstCenter.y + rowHeight - (6 + iconSize + 6 + 10);
+    entry.frame = CGRectMake(firstCenter.x - columnWidth / 2, entryY, columnWidth, rowHeight);
+    [entry viewWithTag:1].frame = CGRectMake((columnWidth - iconSize) / 2, 6, iconSize, iconSize);
+    [entry viewWithTag:2].frame = CGRectMake((columnWidth - iconSize) / 2, 6, iconSize, iconSize);
+    [entry viewWithTag:3].frame = CGRectMake(-10, 6 + iconSize + 6, columnWidth + 20, 20);
+    [entry viewWithTag:4].frame = entry.bounds;
+    if (entry.superview != window) [window addSubview:entry];
+    [window bringSubviewToFront:entry];
+}
+
 - (void)presentSettingsForUnlock:(BOOL)unlock {
+    [self removeAttachmentEntry];
     if (self.replyPanelModal) return;
     UIViewController *presenter = RPTop(RPWindow().rootViewController);
     if (!presenter || [presenter isKindOfClass:RPAssistant.class] || [presenter isKindOfClass:UIAlertController.class] || [presenter isKindOfClass:RPSettings.class] ||
