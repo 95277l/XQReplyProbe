@@ -290,7 +290,7 @@ static NSString *DRPRatePercent(void) {
         if (!self.synthesizer) self.synthesizer = [AVSpeechSynthesizer new];
         AVSpeechUtterance *utterance = [AVSpeechUtterance speechUtteranceWithString:text];
         utterance.voice = [AVSpeechSynthesisVoice voiceWithLanguage:@"zh-CN"];
-        utterance.rate = @[@0.42, @0.52, @0.62][(NSUInteger)DRPRateIndex()].floatValue;
+        utterance.rate = ((NSNumber *)@[@0.42, @0.52, @0.62][(NSUInteger)DRPRateIndex()]).floatValue;
         __weak typeof(self) weakSelf = self;
         // 系统语音播完靠轮询收尾（delegate 在本类未实现，避免多协议冲突时简单处理）。
         [self.synthesizer speakUtterance:utterance];
