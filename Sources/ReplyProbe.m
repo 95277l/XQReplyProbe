@@ -8,7 +8,7 @@
 #import "RPVoice.h"
 #import "RPReplyBar.h"
 
-static NSString *const RPVersion = @"0.8.35";
+static NSString *const RPVersion = @"0.8.36";
 static NSString *RPCustomGenerationBase(void) {
     NSString *base=[NSUserDefaults.standardUserDefaults stringForKey:@"rp.baseURL"];
     return base ?: @"";
@@ -477,11 +477,8 @@ static NSString *RPStyleInstruction(NSString *style) {
 
 @interface RPSettings : UITableViewController
 @property(nonatomic, copy) NSString *session;
-@property(nonatomic, strong) UISwitch *autoVoiceTranscription;
 @property(nonatomic, strong) NSArray<UITextField *> *fields;
 @property(nonatomic, strong) UISegmentedControl *protocolChoice;
-@property(nonatomic, strong) UILabel *heroTitle;
-@property(nonatomic, strong) UILabel *heroDetail;
 @property(nonatomic, strong) UITextField *generationBase;
 @end
 @implementation RPSettings
@@ -492,23 +489,6 @@ static NSString *RPStyleInstruction(NSString *style) {
     self.extendedLayoutIncludesOpaqueBars = NO;
     self.tableView.backgroundColor=UIColor.systemGroupedBackgroundColor;
     self.tableView.contentInsetAdjustmentBehavior=UIScrollViewContentInsetAdjustmentAutomatic;
-    UIView *hero=[[UIView alloc] initWithFrame:CGRectMake(0,0,CGRectGetWidth(self.tableView.bounds),1)];
-    self.heroTitle=[UILabel new];
-    self.heroTitle.text=@"聊得自然，回得轻松";
-    self.heroTitle.font=[UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
-    self.heroTitle.adjustsFontForContentSizeCategory=YES;
-    self.heroTitle.textColor=UIColor.labelColor;
-    self.heroTitle.numberOfLines=0;
-    self.heroTitle.accessibilityTraits|=UIAccessibilityTraitHeader;
-    [hero addSubview:self.heroTitle];
-    self.heroDetail=[UILabel new];
-    self.heroDetail.text=[NSString stringWithFormat:@"XQReplyProbe v%@ · 自定义接口，无次数限制", RPVersion];
-    self.heroDetail.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-    self.heroDetail.adjustsFontForContentSizeCategory=YES;
-    self.heroDetail.textColor=UIColor.secondaryLabelColor;
-    self.heroDetail.numberOfLines=0;
-    [hero addSubview:self.heroDetail];
-    self.tableView.tableHeaderView=hero;
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"关闭" style:UIBarButtonItemStylePlain target:self action:@selector(close)];
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"保存" style:UIBarButtonItemStyleDone target:self action:@selector(save)];
     [NSUserDefaults.standardUserDefaults registerDefaults:@{@"rp.autoConsent":@NO}];
@@ -539,67 +519,29 @@ static NSString *RPStyleInstruction(NSString *style) {
     self.generationBase.font=self.fields.firstObject.font;
     self.protocolChoice = [[UISegmentedControl alloc] initWithItems:@[@"Chat",@"Responses"]];
     self.protocolChoice.selectedSegmentIndex = [d boolForKey:@"rp.responses"] ? 1 : 0;
-    self.autoVoiceTranscription=[UISwitch new];
-    self.autoVoiceTranscription.on=self.session.length && [d boolForKey:[@"rp.autoVoice." stringByAppendingString:self.session]];
-    [self.autoVoiceTranscription addTarget:self action:@selector(autoVoiceChanged:) forControlEvents:UIControlEventValueChanged];
 }
-- (void)autoVoiceChanged:(UISwitch *)sender {
-    if (!self.session.length) { sender.on=NO; return; }
-    [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:[@"rp.autoVoice." stringByAppendingString:self.session]];
-}
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
-    UIView *header=self.tableView.tableHeaderView;
-    CGFloat width=CGRectGetWidth(self.tableView.bounds);
-    if (!header || width<=0) return;
-    UIEdgeInsets margins=self.tableView.layoutMargins;
-    UITableViewCell *reference=[self.tableView cellForRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:0]];
-    if (reference) {
-        [reference layoutIfNeeded];
-        CGRect content=[reference.contentView convertRect:reference.contentView.layoutMarginsGuide.layoutFrame toView:header];
-        margins.left=CGRectGetMinX(content);
-        margins.right=width-CGRectGetMaxX(content);
-    } else if (fabs(CGRectGetWidth(header.frame)-width)<0.5 && CGRectGetWidth(self.heroTitle.frame)>0) {
-        margins.left=CGRectGetMinX(self.heroTitle.frame);
-        margins.right=width-CGRectGetMaxX(self.heroTitle.frame);
-    }
-    CGFloat leading=MAX(0,margins.left);
-    CGFloat textWidth=MAX(1,width-leading-MAX(0,margins.right));
-    CGFloat titleHeight=ceil([self.heroTitle sizeThatFits:CGSizeMake(textWidth,CGFLOAT_MAX)].height);
-    CGFloat detailHeight=ceil([self.heroDetail sizeThatFits:CGSizeMake(textWidth,CGFLOAT_MAX)].height);
-    self.heroTitle.frame=CGRectMake(leading,18,textWidth,titleHeight);
-    self.heroDetail.frame=CGRectMake(leading,CGRectGetMaxY(self.heroTitle.frame)+7,textWidth,detailHeight);
-    CGFloat height=CGRectGetMaxY(self.heroDetail.frame)+12;
-    if (fabs(CGRectGetWidth(header.frame)-width)>0.5 || fabs(CGRectGetHeight(header.frame)-height)>0.5) {
-        header.frame=CGRectMake(0,0,width,height);
-        self.tableView.tableHeaderView=header;
-    }
-}
-- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView { return 3; }
+- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView { return 2; }
 - (NSInteger)tableView:(__unused UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@2,@4,@1][section] integerValue];
+    return [@[@4,@1][section] integerValue];
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @[@"使用说明", @"模型服务", @"回复风格"][section];
+    return @[@"模型服务", @"回复风格"][section];
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    if (section == 0) return @"自动转写仅在当前聊天内对可见语音触发微信转文字；开启后微信会处理语音，是否联网由微信决定。建议栏的语音转写文字才会进入模型上下文。回到后台会关闭建议并清空历史缓存。";
-    if (section == 2) return @"通用语气偏好适用于所有会话。在聊天建议栏可另选当前会话的风格，下次生成时生效。";
+    if (section == 1) return @"通用语气偏好适用于所有会话。在聊天建议栏可另选当前会话的风格，下次生成时生效。";
     return nil;
 }
 - (UITableViewCell *)tableView:(__unused UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    if (path.section == 1) {
+    if (path.section == 0) {
         if (path.row==0) { cell.textLabel.text=@"接口协议"; cell.accessoryView=self.protocolChoice; return cell; }
         UITextField *field=path.row==1 ? self.generationBase : self.fields[path.row-2];
         field.translatesAutoresizingMaskIntoConstraints=NO; [cell.contentView addSubview:field];
         [NSLayoutConstraint activateConstraints:@[[field.leadingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.leadingAnchor],[field.trailingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.trailingAnchor],[field.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:8],[field.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-8]]];
         return cell;
     }
-    if (path.section == 0 && path.row == 0) { cell.textLabel.text = @"从聊天建议栏的齿轮打开设置"; cell.textLabel.numberOfLines=0; }
-    else if (path.section == 0 && path.row == 1) { cell.textLabel.text=@"自动转写当前聊天语音"; cell.textLabel.numberOfLines=0; cell.accessoryView=self.autoVoiceTranscription; }
-    else if (path.section == 2) {
+    else if (path.section == 1) {
         UITextField *field = self.fields[2];
         field.translatesAutoresizingMaskIntoConstraints = NO;
         [cell.contentView addSubview:field];
