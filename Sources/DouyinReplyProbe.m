@@ -1,4 +1,4 @@
-// DouyinReplyProbe 1.0.0
+// DouyinReplyProbe 1.1.0
 // 抖音 AI 回复建议插件（overlay 界面扫描方案，不依赖抖音私有类）
 // - 私聊：AWEIMConversationViewController / AWEIMInputTextBarView 为标准 UIKit，
 //   扫描可见 UITextField/UITextView 即可定位输入框。
@@ -9,13 +9,17 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <math.h>
+#import <AVFoundation/AVFoundation.h>
+#import <CommonCrypto/CommonDigest.h>
 
-static NSString *const DRPVersion = @"1.0.0";
+static NSString *const DRPVersion = @"1.1.0";
 static NSString *const DRPKeyBaseURL = @"DRPBaseURL";
 static NSString *const DRPKeyModel = @"DRPModel";
 static NSString *const DRPKeyAPIKey = @"DRPAPIKey";
 static NSString *const DRPKeyStyle = @"DRPStyleIndex";
 static NSString *const DRPKeyTone = @"DRPTone";
+static NSString *const DRPKeyVoice = @"DRPVoiceIndex";
+static NSString *const DRPKeyRate = @"DRPRateIndex";
 static NSString *const DRPDefaultBaseURL = @"https://open.bigmodel.cn/api/paas/v4";
 static NSString *const DRPDefaultModel = @"glm-4.7-flash";
 
@@ -50,6 +54,279 @@ static NSInteger DRPStyleIndex(void) {
     if (index < 0 || index >= count) index = 0;
     return index;
 }
+
+
+static NSArray<NSDictionary<NSString *, NSString *> *> *DRPVoiceList(void) {
+    return @[
+        @{@"name": @"晓晓（女声）", @"id": @"zh-CN-XiaoxiaoNeural", @"ssml": @"Microsoft Server Speech Text to Speech Voice (zh-CN, XiaoxiaoNeural)"},
+        @{@"name": @"云希（男声）", @"id": @"zh-CN-YunxiNeural", @"ssml": @"Microsoft Server Speech Text to Speech Voice (zh-CN, YunxiNeural)"},
+        @{@"name": @"晓伊（女声）", @"id": @"zh-CN-XiaoyiNeural", @"ssml": @"Microsoft Server Speech Text to Speech Voice (zh-CN, XiaoyiNeural)"},
+        @{@"name": @"云健（男声）", @"id": @"zh-CN-YunjianNeural", @"ssml": @"Microsoft Server Speech Text to Speech Voice (zh-CN, YunjianNeural)"},
+    ];
+}
+
+static NSInteger DRPVoiceIndex(void) {
+    NSInteger index = [[NSUserDefaults standardUserDefaults] integerForKey:DRPKeyVoice];
+    if (index < 0 || index >= (NSInteger)DRPVoiceList().count) index = 0;
+    return index;
+}
+
+static NSInteger DRPRateIndex(void) {
+    NSInteger index = [[NSUserDefaults standardUserDefaults] integerForKey:DRPKeyRate];
+    if (index < 0 || index > 2) index = 1;
+    return index;
+}
+
+static NSString *DRPRatePercent(void) {
+    return @[@"-20%", @"+0%", @"+25%"][(NSUInteger)DRPRateIndex()];
+}
+
+#pragma mark - Edge 在线朗读（微软 Edge Read Aloud 免费接口，失败降级系统语音）
+
+@interface DRPTTSPlayer : NSObject <NSURLSessionWebSocketDelegate, AVAudioPlayerDelegate>
++ (instancetype)shared;
+@property (nonatomic, copy) void (^onStateChange)(BOOL speaking, NSString *text);
+- (void)toggleSpeakText:(NSString *)text;
+- (void)stop;
+@property (nonatomic, readonly) BOOL speaking;
+@property (nonatomic, readonly, copy) NSString *speakingText;
+@end
+
+@interface DRPTTSPlayer ()
+@property (nonatomic, strong) NSURLSession *session;
+@property (nonatomic, strong) NSURLSessionWebSocketTask *socket;
+@property (nonatomic, strong) NSMutableData *audioData;
+@property (nonatomic, strong) AVAudioPlayer *player;
+@property (nonatomic, strong) AVSpeechSynthesizer *synthesizer;
+@property (nonatomic, readwrite) BOOL speaking;
+@property (nonatomic, readwrite, copy) NSString *speakingText;
+@property (nonatomic) NSUInteger token;
+@property (nonatomic) BOOL receivedAudio;
+@end
+
+@implementation DRPTTSPlayer
+
++ (instancetype)shared {
+    static DRPTTSPlayer *player;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ player = [DRPTTSPlayer new]; });
+    return player;
+}
+
+- (void)setSpeaking:(BOOL)speaking text:(NSString *)text {
+    self.speaking = speaking;
+    self.speakingText = speaking ? text : nil;
+    if (self.onStateChange) self.onStateChange(speaking, text);
+}
+
+- (void)stop {
+    self.token += 1;
+    [self.socket cancelWithCloseCode:NSURLSessionWebSocketCloseCodeNormalClosure reason:nil];
+    self.socket = nil;
+    [self.player stop];
+    self.player = nil;
+    [self.synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+    if (self.speaking) [self setSpeaking:NO text:nil];
+}
+
+- (NSString *)secMsGecToken {
+    // 公开协议：Windows filetime（5 分钟取整）拼 TrustedClientToken 后 SHA256 大写 hex。
+    static NSString *const trusted = @"6A5AA1D4EAFF4E9FB37E23D68491D6F4";
+    int64_t unixSeconds = (int64_t)[NSDate date].timeIntervalSince1970;
+    int64_t windowsSeconds = unixSeconds + 11644473600LL;
+    windowsSeconds -= windowsSeconds % 300;
+    int64_t ticks = windowsSeconds * 10000000LL;
+    NSString *payload = [NSString stringWithFormat:@"%lld%@", (long long)ticks, trusted];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(payload.UTF8String, (CC_LONG)strlen(payload.UTF8String), digest);
+    NSMutableString *hex = [NSMutableString string];
+    for (NSInteger i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02X", digest[i]];
+    return hex;
+}
+
+- (NSString *)edgeTimestamp {
+    NSDateFormatter *formatter = [NSDateFormatter new];
+    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    formatter.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"UTC"];
+    formatter.dateFormat = @"EEE MMM dd yyyy HH:mm:ss 'GMT+0000 (Coordinated Universal Time)'";
+    return [formatter stringFromDate:[NSDate date]];
+}
+
+- (NSString *)xmlEscaped:(NSString *)text {
+    NSString *result = [text stringByReplacingOccurrencesOfString:@"&" withString:@"&amp;"];
+    result = [result stringByReplacingOccurrencesOfString:@"<" withString:@"&lt;"];
+    result = [result stringByReplacingOccurrencesOfString:@">" withString:@"&gt;"];
+    result = [result stringByReplacingOccurrencesOfString:@"\"" withString:@"&quot;"];
+    result = [result stringByReplacingOccurrencesOfString:@"'" withString:@"&apos;"];
+    return result;
+}
+
+- (void)toggleSpeakText:(NSString *)text {
+    if (text.length == 0) return;
+    if (self.speaking && [self.speakingText isEqualToString:text]) {
+        [self stop];
+        return;
+    }
+    [self stop];
+    [self setSpeaking:YES text:text];
+    NSUInteger token = ++self.token;
+    self.audioData = [NSMutableData data];
+    self.receivedAudio = NO;
+
+    NSString *connectionId = [[NSUUID UUID].UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""];
+    NSString *urlString = [NSString stringWithFormat:
+        @"wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
+         "?TrustedClientToken=6A5AA1D4EAFF4E9FB37E23D68491D6F4&ConnectionId=%@&Sec-MS-GEC=%@&Sec-MS-GEC-Version=1-143.0.3650.75",
+        connectionId, [self secMsGecToken]];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlString]];
+    [request setValue:@"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0"
+        forHTTPHeaderField:@"User-Agent"];
+    [request setValue:@"chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold" forHTTPHeaderField:@"Origin"];
+    [request setValue:@"no-cache" forHTTPHeaderField:@"Pragma"];
+    [request setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
+    [request setValue:@"gzip, deflate, br" forHTTPHeaderField:@"Accept-Encoding"];
+    [request setValue:@"en-US,en;q=0.9" forHTTPHeaderField:@"Accept-Language"];
+
+    if (!self.session) {
+        self.session = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.defaultSessionConfiguration
+                                                     delegate:self
+                                                delegateQueue:NSOperationQueue.mainQueue];
+    }
+    self.socket = [self.session webSocketTaskWithRequest:request];
+    [self.socket resume];
+    [self receiveLoopWithToken:token text:text];
+
+    NSString *timestamp = [self edgeTimestamp];
+    NSString *config = [NSString stringWithFormat:
+        @"X-Timestamp:%@\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n"
+         "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{\"sentenceBoundaryEnabled\":\"false\","
+         "\"wordBoundaryEnabled\":\"false\"},\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}",
+        timestamp];
+    NSDictionary<NSString *, NSString *> *voice = DRPVoiceList()[(NSUInteger)DRPVoiceIndex()];
+    NSString *ssml = [NSString stringWithFormat:
+        @"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='zh-CN'>"
+         "<voice name='%@'><prosody pitch='+0Hz' rate='%@' volume='+0%%'>%@</prosody></voice></speak>",
+        voice[@"ssml"], DRPRatePercent(), [self xmlEscaped:text]];
+    NSString *requestId = [[NSUUID UUID].UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""];
+    NSString *ssmlMessage = [NSString stringWithFormat:
+        @"X-RequestId:%@\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:%@Z\r\nPath:ssml\r\n\r\n%@",
+        requestId, timestamp, ssml];
+    __weak typeof(self) weakSelf = self;
+    [self.socket sendMessage:[[NSURLSessionWebSocketMessage alloc] initWithString:config]
+           completionHandler:^(NSError *error) {
+               if (error) [weakSelf fallbackToSystemVoice:text token:token];
+           }];
+    [self.socket sendMessage:[[NSURLSessionWebSocketMessage alloc] initWithString:ssmlMessage]
+           completionHandler:^(NSError *error) {
+               if (error) [weakSelf fallbackToSystemVoice:text token:token];
+           }];
+
+    // 12 秒没收到音频就降级系统语音，不让用户干等。
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (token == self.token && self.speaking && !self.receivedAudio && !self.player) {
+            [self fallbackToSystemVoice:text token:token];
+        }
+    });
+}
+
+- (void)receiveLoopWithToken:(NSUInteger)token text:(NSString *)text {
+    __weak typeof(self) weakSelf = self;
+    [self.socket receiveMessageWithCompletionHandler:^(NSURLSessionWebSocketMessage *message, NSError *error) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf || token != strongSelf.token) return;
+        if (error) {
+            if (!strongSelf.receivedAudio) [strongSelf fallbackToSystemVoice:text token:token];
+            return;
+        }
+        if (message.type == NSURLSessionWebSocketMessageTypeData && message.data.length > 2) {
+            NSData *data = message.data;
+            const unsigned char *bytes = data.bytes;
+            NSUInteger headerLength = ((NSUInteger)bytes[0] << 8) | bytes[1];
+            if (data.length > 2 + headerLength) {
+                NSString *header = [[NSString alloc] initWithData:[data subdataWithRange:NSMakeRange(2, headerLength)]
+                                                         encoding:NSUTF8StringEncoding];
+                if ([header containsString:@"Path:audio"]) {
+                    [strongSelf.audioData appendData:[data subdataWithRange:NSMakeRange(2 + headerLength, data.length - 2 - headerLength)]];
+                    strongSelf.receivedAudio = YES;
+                }
+            }
+        } else if (message.type == NSURLSessionWebSocketMessageTypeString &&
+                   [message.string containsString:@"Path:turn.end"]) {
+            [strongSelf finishSynthesisWithText:text token:token];
+            return;
+        }
+        [strongSelf receiveLoopWithToken:token text:text];
+    }];
+}
+
+- (void)finishSynthesisWithText:(NSString *)text token:(NSUInteger)token {
+    if (token != self.token) return;
+    [self.socket cancelWithCloseCode:NSURLSessionWebSocketCloseCodeNormalClosure reason:nil];
+    self.socket = nil;
+    if (self.audioData.length < 100) {
+        [self fallbackToSystemVoice:text token:token];
+        return;
+    }
+    [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback
+                                     withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                                           error:nil];
+    [[AVAudioSession sharedInstance] setActive:YES error:nil];
+    NSError *error = nil;
+    self.player = [[AVAudioPlayer alloc] initWithData:self.audioData error:&error];
+    if (!self.player || error) {
+        [self fallbackToSystemVoice:text token:token];
+        return;
+    }
+    self.player.delegate = self;
+    [self.player play];
+}
+
+- (void)fallbackToSystemVoice:(NSString *)text token:(NSUInteger)token {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (token != self.token || !self.speaking) return;
+        [self.socket cancelWithCloseCode:NSURLSessionWebSocketCloseCodeNormalClosure reason:nil];
+        self.socket = nil;
+        NSLog(@"[DouyinReplyProbe] Edge TTS failed, fallback to system voice");
+        if (!self.synthesizer) self.synthesizer = [AVSpeechSynthesizer new];
+        AVSpeechUtterance *utterance = [AVSpeechUtterance speechUtteranceWithString:text];
+        utterance.voice = [AVSpeechSynthesisVoice voiceWithLanguage:@"zh-CN"];
+        utterance.rate = @[@0.42, @0.52, @0.62][(NSUInteger)DRPRateIndex()].floatValue;
+        __weak typeof(self) weakSelf = self;
+        // 系统语音播完靠轮询收尾（delegate 在本类未实现，避免多协议冲突时简单处理）。
+        [self.synthesizer speakUtterance:utterance];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf pollSystemVoiceWithToken:token];
+        });
+    });
+}
+
+- (void)pollSystemVoiceWithToken:(NSUInteger)token {
+    if (token != self.token || !self.speaking) return;
+    if (self.synthesizer.isSpeaking) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [weakSelf pollSystemVoiceWithToken:token];
+        });
+    } else {
+        [self setSpeaking:NO text:nil];
+    }
+}
+
+- (void)audioPlayerDidFinishPlaying:(AVAudioPlayer *)player successfully:(BOOL)flag {
+    (void)player; (void)flag;
+    self.player = nil;
+    [self setSpeaking:NO text:nil];
+}
+
+- (void)audioPlayerDecodeErrorDidOccur:(AVAudioPlayer *)player error:(NSError *)error {
+    (void)player; (void)error;
+    NSString *text = self.speakingText;
+    self.player = nil;
+    if (text.length > 0) [self fallbackToSystemVoice:text token:self.token];
+    else [self setSpeaking:NO text:nil];
+}
+
+@end
 
 #pragma mark - 机器人动态图标（复用微信版 18 帧绘制，Telegram 机器人风格）
 // Frame params: head scaleX, face shiftX, tilt degrees, eye open (1/0),
@@ -247,12 +524,16 @@ static NSArray<UIImage *> *DRPRobotIconFrames(void) {
 @interface DRPReplyBarView : UIView
 @property (nonatomic, copy) void (^onSelect)(NSString *text);
 @property (nonatomic, copy) void (^onRefresh)(void);
+@property (nonatomic, copy) void (^onSpeak)(NSString *text);
+- (void)setSpeakingText:(NSString *)text;
 - (void)showReplies:(NSArray<NSString *> *)replies status:(NSString *)status busy:(BOOL)busy;
 - (CGFloat)preferredHeightForWidth:(CGFloat)width;
 @end
 
 @interface DRPReplyBarView ()
 @property (nonatomic, strong) NSArray<UIButton *> *choices;
+@property (nonatomic, strong) NSArray<UIButton *> *speakButtons;
+@property (nonatomic, copy) NSString *speakingText;
 @property (nonatomic, strong) UIButton *refreshButton;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, copy) NSArray<NSString *> *replies;
@@ -286,6 +567,20 @@ static NSArray<UIImage *> *DRPRobotIconFrames(void) {
             [buttons addObject:button];
         }
         self.choices = [buttons copy];
+        NSMutableArray<UIButton *> *speakers = [NSMutableArray array];
+        for (NSInteger i = 0; i < 3; i++) {
+            UIButton *speaker = [UIButton buttonWithType:UIButtonTypeSystem];
+            speaker.tag = i;
+            speaker.backgroundColor = [UIColor colorWithWhite:1 alpha:0.10];
+            speaker.layer.cornerRadius = 12;
+            speaker.accessibilityLabel = @"朗读这条建议";
+            [speaker setImage:[UIImage systemImageNamed:@"speaker.wave.2.fill"] forState:UIControlStateNormal];
+            speaker.tintColor = [UIColor colorWithRed:0.10 green:0.85 blue:0.90 alpha:1];
+            [speaker addTarget:self action:@selector(speak:) forControlEvents:UIControlEventTouchUpInside];
+            [self addSubview:speaker];
+            [speakers addObject:speaker];
+        }
+        self.speakButtons = [speakers copy];
         self.statusLabel = [UILabel new];
         self.statusLabel.font = [UIFont systemFontOfSize:13];
         self.statusLabel.textColor = [UIColor colorWithWhite:1 alpha:0.75];
@@ -309,6 +604,23 @@ static NSArray<UIImage *> *DRPRobotIconFrames(void) {
     }
 }
 
+- (void)speak:(UIButton *)button {
+    if (button.tag >= 0 && button.tag < (NSInteger)self.replies.count && self.onSpeak) {
+        self.onSpeak(self.replies[(NSUInteger)button.tag]);
+    }
+}
+
+- (void)setSpeakingText:(NSString *)text {
+    self.speakingText = text;
+    for (NSUInteger i = 0; i < self.speakButtons.count; i++) {
+        BOOL active = text.length > 0 && i < self.replies.count && [self.replies[i] isEqualToString:text];
+        NSString *symbol = active ? @"stop.circle.fill" : @"speaker.wave.2.fill";
+        [self.speakButtons[i] setImage:[UIImage systemImageNamed:symbol] forState:UIControlStateNormal];
+        self.speakButtons[i].tintColor = active ? UIColor.systemOrangeColor
+            : [UIColor colorWithRed:0.10 green:0.85 blue:0.90 alpha:1];
+    }
+}
+
 - (void)refreshTapped {
     if (self.onRefresh) self.onRefresh();
 }
@@ -325,6 +637,10 @@ static NSArray<UIImage *> *DRPRobotIconFrames(void) {
         choice.enabled = available && !busy;
         choice.alpha = busy ? 0.55 : 1.0;
     }
+    for (NSUInteger i = 0; i < self.speakButtons.count; i++) {
+        self.speakButtons[i].enabled = i < self.replies.count;
+    }
+    [self setSpeakingText:self.speakingText];
     self.refreshButton.enabled = !busy;
     [self.refreshButton setTitle:busy ? @"生成中…" : @"换一批" forState:UIControlStateNormal];
     [self setNeedsLayout];
@@ -345,11 +661,15 @@ static NSArray<UIImage *> *DRPRobotIconFrames(void) {
         for (NSUInteger i = 0; i < self.choices.count; i++) {
             UIButton *choice = self.choices[i];
             choice.hidden = i >= self.replies.count;
-            choice.frame = CGRectMake(10, y, MAX(0, width - 20), 44);
+            choice.frame = CGRectMake(10, y, MAX(0, width - 20 - 54), 44);
+            UIButton *speaker = self.speakButtons[i];
+            speaker.hidden = choice.hidden;
+            speaker.frame = CGRectMake(MAX(0, width - 54), y, 44, 44);
             if (!choice.hidden) y += 50;
         }
     } else {
         for (UIButton *choice in self.choices) choice.hidden = YES;
+        for (UIButton *speaker in self.speakButtons) speaker.hidden = YES;
         self.statusLabel.hidden = NO;
         self.statusLabel.frame = CGRectMake(14, y, MAX(0, width - 28), 44);
         y += 50;
@@ -428,13 +748,15 @@ static NSArray<UIImage *> *DRPRobotIconFrames(void) {
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
     (void)tableView;
-    return 3;
+    return 5;
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     (void)tableView;
     if (section == 0) return 3;
     if (section == 1) return (NSInteger)DRPStyles().count;
+    if (section == 2) return (NSInteger)DRPVoiceList().count;
+    if (section == 3) return 3;
     return 1;
 }
 
@@ -442,13 +764,16 @@ static NSArray<UIImage *> *DRPRobotIconFrames(void) {
     (void)tableView;
     if (section == 0) return @"模型服务";
     if (section == 1) return @"回复风格";
+    if (section == 2) return @"朗读音色（Edge 在线）";
+    if (section == 3) return @"朗读语速";
     return @"语气偏好";
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     (void)tableView;
     if (section == 0) return [NSString stringWithFormat:@"默认智谱接口，Key 只存本机。抖音 AI 回复 v%@", DRPVersion];
-    if (section == 2) return @"三击机器人开关建议，长按机器人进设置。点击候选只填入，不自动发送。";
+    if (section == 2) return @"点建议旁的喇叭朗读，再点停止。在线合成失败会自动用系统语音。";
+    if (section == 4) return @"三击机器人开关建议，长按机器人进设置。点击候选只填入，不自动发送。";
     return nil;
 }
 
@@ -463,6 +788,18 @@ static NSArray<UIImage *> *DRPRobotIconFrames(void) {
         cell.textLabel.text = DRPStyles()[(NSUInteger)indexPath.row][@"name"];
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
         if (indexPath.row == DRPStyleIndex()) cell.accessoryType = UITableViewCellAccessoryCheckmark;
+        return cell;
+    }
+    if (indexPath.section == 2) {
+        cell.textLabel.text = DRPVoiceList()[(NSUInteger)indexPath.row][@"name"];
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        if (indexPath.row == DRPVoiceIndex()) cell.accessoryType = UITableViewCellAccessoryCheckmark;
+        return cell;
+    }
+    if (indexPath.section == 3) {
+        cell.textLabel.text = @[@"慢", @"正常", @"快"][(NSUInteger)indexPath.row];
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        if (indexPath.row == DRPRateIndex()) cell.accessoryType = UITableViewCellAccessoryCheckmark;
         return cell;
     }
     UILabel *label = [UILabel new];
@@ -482,8 +819,15 @@ static NSArray<UIImage *> *DRPRobotIconFrames(void) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section != 1) return;
-    [NSUserDefaults.standardUserDefaults setInteger:indexPath.row forKey:DRPKeyStyle];
+    if (indexPath.section == 1) {
+        [NSUserDefaults.standardUserDefaults setInteger:indexPath.row forKey:DRPKeyStyle];
+    } else if (indexPath.section == 2) {
+        [NSUserDefaults.standardUserDefaults setInteger:indexPath.row forKey:DRPKeyVoice];
+    } else if (indexPath.section == 3) {
+        [NSUserDefaults.standardUserDefaults setInteger:indexPath.row forKey:DRPKeyRate];
+    } else {
+        return;
+    }
     [tableView reloadData];
 }
 
@@ -698,6 +1042,10 @@ static NSArray<UIImage *> *DRPRobotIconFrames(void) {
         __weak typeof(self) weakSelf = self;
         self.replyBar.onSelect = ^(NSString *text) { [weakSelf fillInputWithText:text]; };
         self.replyBar.onRefresh = ^{ [weakSelf generate]; };
+        self.replyBar.onSpeak = ^(NSString *text) { [[DRPTTSPlayer shared] toggleSpeakText:text]; };
+        [DRPTTSPlayer shared].onStateChange = ^(BOOL speaking, NSString *text) {
+            [weakSelf.replyBar setSpeakingText:speaking ? text : nil];
+        };
     }
     if (self.robotView.superview != window) [window addSubview:self.robotView];
     if (self.replyBar.superview != window) [window addSubview:self.replyBar];
@@ -803,6 +1151,7 @@ static NSArray<UIImage *> *DRPRobotIconFrames(void) {
             [self tick];
             if (!self.generating) [self generate];
         } else {
+            [[DRPTTSPlayer shared] stop];
             self.replyBar.hidden = YES;
             [self tick];
         }
