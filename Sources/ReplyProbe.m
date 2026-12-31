@@ -7,27 +7,11 @@
 #import "RPMedia.h"
 #import "RPVoice.h"
 #import "RPReplyBar.h"
-#import "RPBuiltinConfig.h"
 
-static NSString *const RPVersion = @"0.8.34";
-static NSString *const RPAntDigitalBase = @"https://maas-api.antdigital.com/v1";
-static NSString *const RPBuiltinProviderPreference = @"rp.builtinProvider";
-static NSString *RPBuiltinProvider(void) {
-    NSString *provider=[NSUserDefaults.standardUserDefaults stringForKey:RPBuiltinProviderPreference];
-    return [provider isEqualToString:@"qiniu"] ? @"qiniu" : @"antdigital";
-}
-static NSDictionary *RPBuiltinProviderConfig(NSString *provider) {
-    if ([provider isEqualToString:@"antdigital"]) return @{@"genBase":RPAntDigitalBase,@"genModel":@"qwen3.6-plus",
-             @"genKey":RPBuiltinAntDigitalKey(),@"actorKey":@"",@"responses":@NO};
-    return @{@"genBase":@"https://api.qnaigc.com/v1/chat/completions",@"genModel":@"qwen/qwen3.7-flash",
-             @"genKey":RPBuiltinQiniuKey(),@"actorKey":@"",@"responses":@NO};
-}
-static NSDictionary *RPBuiltinConfig(void) { return RPBuiltinProviderConfig(RPBuiltinProvider()); }
-static NSString *RPBuiltinProviderName(NSString *provider) { return [provider isEqualToString:@"antdigital"] ? @"蚂蚁数字科技" : @"七牛云-qwen"; }
-static BOOL RPHasBuiltinService(void) { return RPBuiltinQiniuKey().length || RPBuiltinAntDigitalKey().length; }
+static NSString *const RPVersion = @"0.8.35";
 static NSString *RPCustomGenerationBase(void) {
     NSString *base=[NSUserDefaults.standardUserDefaults stringForKey:@"rp.baseURL"];
-    return base.length ? base : RPAntDigitalBase;
+    return base ?: @"";
 }
 static id RPValue(id object, NSString *key) {
     @try { return [object valueForKey:key]; } @catch (__unused NSException *e) { return nil; }
@@ -496,11 +480,9 @@ static NSString *RPStyleInstruction(NSString *style) {
 @property(nonatomic, strong) UISwitch *autoVoiceTranscription;
 @property(nonatomic, strong) NSArray<UITextField *> *fields;
 @property(nonatomic, strong) UISegmentedControl *protocolChoice;
-@property(nonatomic, strong) UISegmentedControl *sourceChoice;
 @property(nonatomic, strong) UILabel *heroTitle;
 @property(nonatomic, strong) UILabel *heroDetail;
 @property(nonatomic, strong) UITextField *generationBase;
-@property(nonatomic, copy) NSString *builtinProvider;
 @end
 @implementation RPSettings
 - (void)viewDidLoad {
@@ -520,7 +502,7 @@ static NSString *RPStyleInstruction(NSString *style) {
     self.heroTitle.accessibilityTraits|=UIAccessibilityTraitHeader;
     [hero addSubview:self.heroTitle];
     self.heroDetail=[UILabel new];
-    self.heroDetail.text=[NSString stringWithFormat:@"XQReplyProbe v%@ · %@", RPVersion, RPHasBuiltinService() ? [NSString stringWithFormat:@"内置每日 %lu 次，自定义无插件次数限制",(unsigned long)RPUsageLimit] : @"使用自定义模型接口"];
+    self.heroDetail.text=[NSString stringWithFormat:@"XQReplyProbe v%@ · 自定义接口，无次数限制", RPVersion];
     self.heroDetail.font=[UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
     self.heroDetail.adjustsFontForContentSizeCategory=YES;
     self.heroDetail.textColor=UIColor.secondaryLabelColor;
@@ -557,10 +539,6 @@ static NSString *RPStyleInstruction(NSString *style) {
     self.generationBase.font=self.fields.firstObject.font;
     self.protocolChoice = [[UISegmentedControl alloc] initWithItems:@[@"Chat",@"Responses"]];
     self.protocolChoice.selectedSegmentIndex = [d boolForKey:@"rp.responses"] ? 1 : 0;
-    self.sourceChoice = [[UISegmentedControl alloc] initWithItems:@[@"内置",@"自定义"]];
-    self.builtinProvider=RPBuiltinProvider();
-    self.sourceChoice.selectedSegmentIndex = [d boolForKey:@"rp.useBuiltin"] ? 0 : 1;
-    [self.sourceChoice addTarget:self action:@selector(sourceChanged) forControlEvents:UIControlEventValueChanged];
     self.autoVoiceTranscription=[UISwitch new];
     self.autoVoiceTranscription.on=self.session.length && [d boolForKey:[@"rp.autoVoice." stringByAppendingString:self.session]];
     [self.autoVoiceTranscription addTarget:self action:@selector(autoVoiceChanged:) forControlEvents:UIControlEventValueChanged];
@@ -599,8 +577,7 @@ static NSString *RPStyleInstruction(NSString *style) {
 }
 - (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView { return 3; }
 - (NSInteger)tableView:(__unused UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section==1 && self.sourceChoice.selectedSegmentIndex==0) return 4;
-    return [@[@2,@5,@1][section] integerValue];
+    return [@[@2,@4,@1][section] integerValue];
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     return @[@"使用说明", @"模型服务", @"回复风格"][section];
@@ -613,28 +590,9 @@ static NSString *RPStyleInstruction(NSString *style) {
 - (UITableViewCell *)tableView:(__unused UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    BOOL builtin = self.sourceChoice.selectedSegmentIndex == 0;
-    if (path.section == 1 && builtin && path.row>=2) {
-        cell.textLabel.text=@[@"注册七牛云 · 邀请链接",@"蚂蚁数字科技 · 邀请链接"][path.row-2];
-        cell.textLabel.textColor=UIColor.systemBlueColor; cell.textLabel.numberOfLines=0;
-        cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator; return cell;
-    }
-    if (path.section == 1 && path.row == 0) {
-        cell.textLabel.text = @"生成服务来源"; cell.accessoryView = self.sourceChoice; return cell;
-    }
-    if (path.section == 1 && builtin) {
-        NSDictionary *config=RPBuiltinProviderConfig(self.builtinProvider);
-        cell.textLabel.text=[NSString stringWithFormat:@"%@ · %@%@",RPBuiltinProviderName(self.builtinProvider),config[@"genModel"],
-                             [config[@"genKey"] length] ? @"" : @"（未配置 Key）"];
-        cell.textLabel.numberOfLines=0;
-        cell.accessibilityHint=@"切换内置服务";
-        cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
-        cell.selectionStyle=UITableViewCellSelectionStyleDefault;
-        return cell;
-    }
     if (path.section == 1) {
-        if (path.row==1) { cell.textLabel.text=@"接口协议"; cell.accessoryView=self.protocolChoice; return cell; }
-        UITextField *field=path.row==2 ? self.generationBase : self.fields[path.row-3];
+        if (path.row==0) { cell.textLabel.text=@"接口协议"; cell.accessoryView=self.protocolChoice; return cell; }
+        UITextField *field=path.row==1 ? self.generationBase : self.fields[path.row-2];
         field.translatesAutoresizingMaskIntoConstraints=NO; [cell.contentView addSubview:field];
         [NSLayoutConstraint activateConstraints:@[[field.leadingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.leadingAnchor],[field.trailingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.trailingAnchor],[field.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:8],[field.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-8]]];
         return cell;
@@ -649,33 +607,10 @@ static NSString *RPStyleInstruction(NSString *style) {
     }
     return cell;
 }
-- (void)tableView:(__unused UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
-    if (path.section == 1 && self.sourceChoice.selectedSegmentIndex == 0 && path.row>=2) {
-        NSString *link=@[@"https://s.qiniu.com/eieM3i",@"https://maas.antdigital.com/invite/SJEZC2HZ"][path.row-2];
-        [UIApplication.sharedApplication openURL:[NSURL URLWithString:link] options:@{} completionHandler:nil]; return;
-    }
-    if (path.section == 1 && path.row == 1 && self.sourceChoice.selectedSegmentIndex == 0) {
-        UIAlertController *picker=[UIAlertController alertControllerWithTitle:@"切换内置服务" message:@"选择后点击保存，应用到回复建议。" preferredStyle:UIAlertControllerStyleAlert];
-        for (NSString *provider in @[@"antdigital",@"qiniu"]) {
-            NSString *title=RPBuiltinProviderName(provider);
-            if (![RPBuiltinProviderConfig(provider)[@"genKey"] length]) title=[title stringByAppendingString:@"（未配置 Key）"];
-            [picker addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
-                self.builtinProvider=provider;
-                [self sourceChanged];
-            }]];
-        }
-        [picker addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-        [self presentViewController:picker animated:YES completion:nil];
-        return;
-    }
-}
 - (void)message:(NSString *)message {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"回复助手" message:message preferredStyle:UIAlertControllerStyleAlert];
     [a addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:a animated:YES completion:nil];
-}
-- (void)sourceChanged {
-    [self.tableView reloadData];
 }
 - (NSString *)enteredGenerationBase {
     return [self.generationBase.text ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -689,26 +624,20 @@ static NSString *RPStyleInstruction(NSString *style) {
     return sameServer ? RPReadKey(@"actor-key") : @"";
 }
 - (void)save {
-    BOOL custom = self.sourceChoice.selectedSegmentIndex == 1;
     NSString *base = [self enteredGenerationBase];
     NSString *model = [self.fields[0].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (custom) {
-        if (!RPGenerationURL(base,self.protocolChoice.selectedSegmentIndex == 1)) { [self message:@"请填写有效的 HTTPS 服务器地址，并确认地址与所选接口协议匹配。"]; return; }
-        OSStatus status = RPSaveKey(self.fields[1].text ?: @"", @"api-key");
-        if (status != errSecSuccess) { [self message:[NSString stringWithFormat:@"Keychain 保存失败（%d），配置未保存。", (int)status]]; return; }
-    }
-    if (custom && ![self savedActorKeyForBase:base].length && RPReadKey(@"actor-key").length && RPSaveKey(@"",@"actor-key") != errSecSuccess) {
+    if (!RPGenerationURL(base,self.protocolChoice.selectedSegmentIndex == 1)) { [self message:@"请填写有效的 HTTPS 服务器地址，并确认地址与所选接口协议匹配。"]; return; }
+    OSStatus status = RPSaveKey(self.fields[1].text ?: @"", @"api-key");
+    if (status != errSecSuccess) { [self message:[NSString stringWithFormat:@"Keychain 保存失败（%d），配置未保存。", (int)status]]; return; }
+    if (![self savedActorKeyForBase:base].length && RPReadKey(@"actor-key").length && RPSaveKey(@"",@"actor-key") != errSecSuccess) {
         [self message:@"无法清除旧服务的额外鉴权值，请重试。"]; return;
     }
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    [d setBool:!custom forKey:@"rp.useBuiltin"];
-    if (!custom) [d setObject:self.builtinProvider forKey:RPBuiltinProviderPreference];
-    if (custom) {
-        [d setObject:model ?: @"" forKey:@"rp.model"];
-        [d setObject:base forKey:@"rp.baseURL"];
-    }
+    [d setBool:NO forKey:@"rp.useBuiltin"];
+    [d setObject:model ?: @"" forKey:@"rp.model"];
+    [d setObject:base forKey:@"rp.baseURL"];
     [d setObject:self.fields[2].text ?: @"" forKey:@"rp.tone"];
-    if (custom) [d setBool:self.protocolChoice.selectedSegmentIndex == 1 forKey:@"rp.responses"];
+    [d setBool:self.protocolChoice.selectedSegmentIndex == 1 forKey:@"rp.responses"];
     [d setBool:NO forKey:@"rp.judgeEnabled"];
     [self.view endEditing:YES];
     [self message:@"配置已保存。打开聊天页回复助手，检查上下文后点击生成建议。"];
@@ -722,8 +651,7 @@ static NSDictionary *RPCloudConfig(void) {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
     NSMutableDictionary *config = [@{@"genBase":[d stringForKey:@"rp.baseURL"] ?: @"",@"genModel":[d stringForKey:@"rp.model"] ?: @"",@"genKey":RPReadKey(@"api-key"),@"actorKey":RPReadKey(@"actor-key"),@"responses":@([d boolForKey:@"rp.responses"]),
         @"judgeBase":@"",@"judgeModel":@"",@"judgeKey":@"",@"judgeEnabled":@NO,@"tone":[d stringForKey:@"rp.tone"] ?: @"自然、简洁、礼貌"} mutableCopy];
-    config[@"builtin"]=@([d boolForKey:@"rp.useBuiltin"]);
-    if ([d boolForKey:@"rp.useBuiltin"]) [config addEntriesFromDictionary:RPBuiltinConfig()];
+    config[@"builtin"]=@NO;
     return config;
 }
 
@@ -840,7 +768,7 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
 
 @implementation RPProbe
 - (void)start {
-    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"rp.useBuiltin":@(RPHasBuiltinService())}];
+    [NSUserDefaults.standardUserDefaults setBool:NO forKey:@"rp.useBuiltin"];
     self.replyCache=[NSMutableDictionary dictionary];
     self.histories=[NSMutableDictionary dictionary]; self.inlineReplies=@[];
     self.replyBar=[[RPReplyBar alloc] initWithFrame:CGRectZero];
@@ -878,11 +806,7 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
     [self.histories removeAllObjects]; RPMediaReset(); self.inlineReplies=@[]; self.requestedFingerprint=nil; self.contextFingerprint=nil;
 }
 - (void)refreshUsage {
-    if([NSUserDefaults.standardUserDefaults boolForKey:@"rp.useBuiltin"]) {
-        [self.replyBar setUsageText:[NSString stringWithFormat:@"用量 %lu/%lu",(unsigned long)RPUsageCount(),(unsigned long)RPUsageLimit]];
-    } else {
-        [self.replyBar setUsageText:nil];
-    }
+    [self.replyBar setUsageText:nil];
 }
 - (void)tick {
     if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
@@ -974,7 +898,7 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
     if (!session.length) { self.replyBar.toggle.on=NO; [self notice:@"暂未识别当前会话，不能开启自动建议。可在上下文面板手动生成。 "]; return; }
     if (![NSUserDefaults.standardUserDefaults boolForKey:@"rp.autoConsent"]) {
         self.replyBar.toggle.on=NO;
-        UIAlertController *a=[UIAlertController alertControllerWithTitle:@"开启帮我回复" message:@"开启后，插件在本机筛选当前会话已加载的文字、图片识别文字、语音转写和链接卡片，并按需发送至设置中的模型服务；启用 JEV 时也会发送至 JEV。不会自动发送微信消息；长按候选可直接发送。每次成功生成内置计1次，失败不计。" preferredStyle:UIAlertControllerStyleAlert];
+        UIAlertController *a=[UIAlertController alertControllerWithTitle:@"开启帮我回复" message:@"开启后，插件在本机筛选当前会话已加载的文字、图片识别文字、语音转写和链接卡片，并按需发送至设置中的模型服务。不会自动发送微信消息；长按候选可直接发送。" preferredStyle:UIAlertControllerStyleAlert];
         [a addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
         __weak RPProbe *weakSelf=self;
         [a addAction:[UIAlertAction actionWithTitle:@"开启" style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
@@ -1248,11 +1172,6 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
     settings.edgesForExtendedLayout=UIRectEdgeNone;
     settings.session=RPSession(self.chat);
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:settings];
-    if(unlock) {
-        [settings loadViewIfNeeded];
-        settings.sourceChoice.selectedSegmentIndex=1;
-        [settings.tableView reloadData];
-    }
     UINavigationBarAppearance *appearance=[UINavigationBarAppearance new];
     [appearance configureWithOpaqueBackground];
     appearance.backgroundColor=UIColor.systemGroupedBackgroundColor;
@@ -1260,7 +1179,7 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
     nav.navigationBar.scrollEdgeAppearance=appearance;
     nav.navigationBar.translucent=NO;
     nav.modalPresentationStyle=UIModalPresentationFullScreen;
-    if(unlock) settings.title=@"解锁畅聊 · 自定义服务";
+    if(unlock) settings.title=@"自定义服务";
     self.replyPanelModal=nav;
     [presenter presentViewController:nav animated:YES completion:nil];
 }
