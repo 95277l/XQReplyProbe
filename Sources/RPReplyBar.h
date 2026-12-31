@@ -6,6 +6,7 @@
 @property(nonatomic,copy) void (^onSend)(NSString *reply);
 @property(nonatomic,copy) void (^onRefresh)(void);
 @property(nonatomic,copy) void (^onSettings)(void);
+@property(nonatomic,copy) void (^onSpeak)(NSString *reply);
 @property(nonatomic,copy) void (^onUnlock)(void);
 - (void)setUsageText:(NSString *)text;
 - (void)setHasTextComposer:(BOOL)available;

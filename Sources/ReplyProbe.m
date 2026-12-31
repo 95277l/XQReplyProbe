@@ -2,13 +2,15 @@
 #import <objc/runtime.h>
 #import <os/log.h>
 #import <Security/Security.h>
+#import <AVFoundation/AVFoundation.h>
+#import <CommonCrypto/CommonDigest.h>
 #import "RPJevClient.h"
 #import "RPFeatures.h"
 #import "RPMedia.h"
 #import "RPVoice.h"
 #import "RPReplyBar.h"
 
-static NSString *const RPVersion = @"0.8.49";
+static NSString *const RPVersion = @"0.8.50";
 static NSString *RPCustomGenerationBase(void) {
     NSString *base=[NSUserDefaults.standardUserDefaults stringForKey:@"rp.baseURL"];
     return base ?: @"";
@@ -435,6 +437,154 @@ static NSString *RPStyleInstruction(NSString *style) {
     return rules[style] ?: rules[@"自然"];
 }
 
+// ---- Edge online TTS (read suggestions aloud) ----
+static NSArray<NSArray<NSString *> *> *RPTTSVoices(void) {
+    return @[@[@"晓晓", @"zh-CN-XiaoxiaoNeural"], @[@"云希", @"zh-CN-YunxiNeural"],
+             @[@"晓伊", @"zh-CN-XiaoyiNeural"], @[@"云健", @"zh-CN-YunjianNeural"]];
+}
+static NSString *RPTTSVoiceID(void) {
+    NSString *saved = [NSUserDefaults.standardUserDefaults stringForKey:@"rp.ttsVoice"];
+    for (NSArray<NSString *> *v in RPTTSVoices()) if ([v[1] isEqualToString:saved]) return saved;
+    return @"zh-CN-XiaoxiaoNeural";
+}
+static NSString *RPTTSVoiceName(void) {
+    NSString *vid = RPTTSVoiceID();
+    for (NSArray<NSString *> *v in RPTTSVoices()) if ([v[1] isEqualToString:vid]) return v[0];
+    return @"晓晓";
+}
+static NSInteger RPTTSRateIndex(void) { // 0 slow, 1 normal, 2 fast
+    NSInteger i = [NSUserDefaults.standardUserDefaults integerForKey:@"rp.ttsRate"];
+    return (i >= 0 && i <= 2) ? i : 1;
+}
+@interface RPTTS : NSObject <AVAudioPlayerDelegate>
++ (instancetype)shared;
+- (void)speakText:(NSString *)text;
+- (void)stop;
+@property(nonatomic, strong) AVAudioPlayer *player;
+@property(nonatomic, strong) AVSpeechSynthesizer *synthesizer;
+@property(nonatomic, strong) NSURLSessionWebSocketTask *task;
+@property(nonatomic, strong) NSMutableData *audio;
+@property(nonatomic, copy) NSString *currentText;
+@property(nonatomic) NSUInteger generation;
+@end
+@implementation RPTTS
++ (instancetype)shared { static RPTTS *one; static dispatch_once_t once; dispatch_once(&once, ^{ one = [RPTTS new]; }); return one; }
+- (BOOL)isSpeaking { return self.player.isPlaying || self.synthesizer.isSpeaking || self.task != nil; }
+- (void)stop {
+    self.generation++;
+    [self.task cancelWithCloseCode:NSURLSessionWebSocketCloseCodeNormalClosure reason:nil]; self.task = nil;
+    [self.player stop]; self.player = nil;
+    [self.synthesizer stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+    self.currentText = nil;
+}
+- (void)speakText:(NSString *)text {
+    NSString *clean = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!clean.length) return;
+    if ([self isSpeaking] && [self.currentText isEqualToString:clean]) { [self stop]; return; } // tap again stops
+    [self stop];
+    self.currentText = clean;
+    NSUInteger gen = ++self.generation;
+    [self synthesizeEdge:clean generation:gen];
+    // Fallback to system voice if Edge does not deliver in time.
+    __weak RPTTS *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        RPTTS *strongSelf = weakSelf;
+        if (strongSelf && strongSelf.generation == gen && strongSelf.task && !strongSelf.player.isPlaying)
+            [strongSelf speakSystem:clean generation:gen];
+    });
+}
+- (void)speakSystem:(NSString *)text generation:(NSUInteger)gen {
+    if (self.generation != gen) return;
+    [self.task cancelWithCloseCode:NSURLSessionWebSocketCloseCodeNormalClosure reason:nil]; self.task = nil;
+    if (!self.synthesizer) self.synthesizer = [AVSpeechSynthesizer new];
+    AVSpeechUtterance *utterance = [AVSpeechUtterance speechUtteranceWithString:text];
+    utterance.voice = [AVSpeechSynthesisVoice voiceWithLanguage:@"zh-CN"];
+    utterance.rate = @[@0.42, @0.52, @0.62][RPTTSRateIndex()].floatValue;
+    [self.synthesizer speakUtterance:utterance];
+}
+- (NSString *)secMSGEC:(NSString *)token {
+    // Edge readaloud requires a time-based proof: SHA256 of the Windows
+    // tick count (rounded to 5 minutes) concatenated with the token.
+    double ticks = (NSDate.date.timeIntervalSince1970 + 11644473600.0) * 10000000.0;
+    ticks -= fmod(ticks, 3000000000.0);
+    NSString *input = [NSString stringWithFormat:@"%.0f%@", ticks, token];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(input.UTF8String, (CC_LONG)strlen(input.UTF8String), digest);
+    NSMutableString *hex = [NSMutableString string];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [hex appendFormat:@"%02X", digest[i]];
+    return hex;
+}
+- (void)synthesizeEdge:(NSString *)text generation:(NSUInteger)gen {
+    NSString *token = @"6A5AA1D4EAFF4E9FB37E23D68491D6F4";
+    NSString *connectionID = [NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""].lowercaseString;
+    NSString *urlString = [NSString stringWithFormat:
+        @"wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=%@&Sec-MS-GEC=%@&Sec-MS-GEC-Version=1-130.0.2849.68&ConnectionId=%@",
+        token, [self secMSGEC:token], connectionID];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:urlString]];
+    [request setValue:@"https://www.bing.com" forHTTPHeaderField:@"Origin"];
+    [request setValue:@"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0" forHTTPHeaderField:@"User-Agent"];
+    self.audio = [NSMutableData data];
+    self.task = [NSURLSession.sharedSession webSocketTaskWithRequest:request];
+    [self.task resume];
+    NSString *rate = @[@"-25%", @"+0%", @"+25%"][RPTTSRateIndex()];
+    NSString *escaped = [[[[text stringByReplacingOccurrencesOfString:@"&" withString:@"&amp;"]
+        stringByReplacingOccurrencesOfString:@"<" withString:@"&lt;"]
+        stringByReplacingOccurrencesOfString:@">" withString:@"&gt;"]
+        stringByReplacingOccurrencesOfString:@"\"" withString:@"&quot;"];
+    NSString *config = @"X-Timestamp:Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"false\"},\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}";
+    NSString *ssml = [NSString stringWithFormat:
+        @"X-RequestId:%@\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)Z\r\nPath:ssml\r\n\r\n<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='zh-CN'><voice name='%@'><prosody pitch='+0Hz' rate='%@' volume='+0%%'>%@</prosody></voice></speak>",
+        connectionID, RPTTSVoiceID(), rate, escaped];
+    __weak RPTTS *weakSelf = self;
+    [self.task sendMessage:[[NSURLSessionWebSocketMessage alloc] initWithString:config] completionHandler:^(NSError *error) {
+        RPTTS *strongSelf = weakSelf; if (!strongSelf || strongSelf.generation != gen) return;
+        if (error) { [strongSelf speakSystem:text generation:gen]; return; }
+        [strongSelf.task sendMessage:[[NSURLSessionWebSocketMessage alloc] initWithString:ssml] completionHandler:^(NSError *error2) {
+            RPTTS *s2 = weakSelf; if (!s2 || s2.generation != gen) return;
+            if (error2) [s2 speakSystem:text generation:gen];
+        }];
+    }];
+    [self receiveLoop:text generation:gen];
+}
+- (void)receiveLoop:(NSString *)text generation:(NSUInteger)gen {
+    __weak RPTTS *weakSelf = self;
+    [self.task receiveMessageWithCompletionHandler:^(NSURLSessionWebSocketMessage *message, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            RPTTS *strongSelf = weakSelf;
+            if (!strongSelf || strongSelf.generation != gen) return;
+            if (error) { if (!strongSelf.audio.length) [strongSelf speakSystem:text generation:gen]; return; }
+            if (message.type == NSURLSessionWebSocketMessageTypeData) {
+                NSData *data = message.data;
+                if (data.length > 2) {
+                    const unsigned char *bytes = data.bytes;
+                    NSUInteger headerLength = (bytes[0] << 8) | bytes[1];
+                    if (data.length > 2 + headerLength)
+                        [strongSelf.audio appendData:[data subdataWithRange:NSMakeRange(2 + headerLength, data.length - 2 - headerLength)]];
+                }
+            } else if ([message.string containsString:@"Path:turn.end"]) {
+                [strongSelf finishEdge:text generation:gen];
+                return;
+            }
+            [strongSelf receiveLoop:text generation:gen];
+        });
+    }];
+}
+- (void)finishEdge:(NSString *)text generation:(NSUInteger)gen {
+    [self.task cancelWithCloseCode:NSURLSessionWebSocketCloseCodeNormalClosure reason:nil]; self.task = nil;
+    if (self.generation != gen) return;
+    NSError *error = nil;
+    AVAudioPlayer *player = self.audio.length ? [[AVAudioPlayer alloc] initWithData:self.audio error:&error] : nil;
+    if (!player) { [self speakSystem:text generation:gen]; return; }
+    self.player = player;
+    player.delegate = self;
+    [player prepareToPlay];
+    if (![player play]) [self speakSystem:text generation:gen];
+}
+- (void)audioPlayerDidFinishPlaying:(__unused AVAudioPlayer *)player successfully:(__unused BOOL)flag {
+    self.player = nil; self.currentText = nil;
+}
+@end
+
 @interface RPStylePicker : UITableViewController
 @property(nonatomic, copy) NSArray<NSArray<NSString *> *> *groups;
 @property(nonatomic, copy) NSString *selectedStyle;
@@ -490,6 +640,8 @@ static NSString *RPStyleInstruction(NSString *style) {
 @property(nonatomic, strong) UITextField *generationBase;
 @property(nonatomic, copy) void (^onContext)(UIViewController *presenter);
 @property(nonatomic, copy) void (^onStyleChanged)(NSString *name);
+@property(nonatomic, strong) UISegmentedControl *ttsRateChoice;
+@property(nonatomic, copy) NSString *(^latestReply)(void);
 @end
 @implementation RPSettings
 - (void)viewDidLoad {
@@ -532,25 +684,32 @@ static NSString *RPStyleInstruction(NSString *style) {
     self.autoVoiceTranscription=[UISwitch new];
     self.autoVoiceTranscription.on=self.session.length && [d boolForKey:[@"rp.autoVoice." stringByAppendingString:self.session]];
     [self.autoVoiceTranscription addTarget:self action:@selector(autoVoiceChanged:) forControlEvents:UIControlEventValueChanged];
+    self.ttsRateChoice = [[UISegmentedControl alloc] initWithItems:@[@"慢", @"正常", @"快"]];
+    self.ttsRateChoice.selectedSegmentIndex = RPTTSRateIndex();
+    [self.ttsRateChoice addTarget:self action:@selector(ttsRateChanged:) forControlEvents:UIControlEventValueChanged];
+}
+- (void)ttsRateChanged:(UISegmentedControl *)sender {
+    [NSUserDefaults.standardUserDefaults setInteger:sender.selectedSegmentIndex forKey:@"rp.ttsRate"];
 }
 - (void)autoVoiceChanged:(UISwitch *)sender {
     if (!self.session.length) { sender.on=NO; return; }
     [NSUserDefaults.standardUserDefaults setBool:sender.on forKey:[@"rp.autoVoice." stringByAppendingString:self.session]];
 }
-- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView { return 3; }
+- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView { return 4; }
 - (NSInteger)tableView:(__unused UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@2,@4,@2][section] integerValue];
+    return [@[@2,@4,@2,@3][section] integerValue];
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @[@"使用说明", @"模型服务", @"回复风格"][section];
+    return @[@"使用说明", @"模型服务", @"回复风格", @"朗读建议"][section];
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"自动转写仅在当前聊天内对可见语音触发微信转文字；开启后微信会处理语音，是否联网由微信决定。建议栏的语音转写文字才会进入模型上下文。回到后台会关闭建议并清空历史缓存。";
     if (section == 2) return @"通用语气偏好适用于所有会话。当前会话风格在这里选择，下次生成时生效。";
+    if (section == 3) return @"Edge 在线音色朗读建议，失败自动降级系统语音。再点一次停止。";
     return nil;
 }
 - (UITableViewCell *)tableView:(__unused UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
-    UITableViewCellStyle cellStyle = (path.section == 2 && path.row == 0) ? UITableViewCellStyleValue1 : UITableViewCellStyleDefault;
+    UITableViewCellStyle cellStyle = ((path.section == 2 && path.row == 0) || (path.section == 3 && path.row == 0)) ? UITableViewCellStyleValue1 : UITableViewCellStyleDefault;
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:cellStyle reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
     if (path.section == 0) {
@@ -574,6 +733,21 @@ static NSString *RPStyleInstruction(NSString *style) {
         cell.accessibilityHint=@"所选风格用于下一次生成";
         return cell;
     }
+    else if (path.section == 3) {
+        if (path.row == 0) {
+            cell.textLabel.text=@"音色"; cell.detailTextLabel.text=RPTTSVoiceName();
+            cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator; cell.selectionStyle=UITableViewCellSelectionStyleDefault;
+            cell.accessibilityLabel=@"朗读音色"; cell.accessibilityValue=RPTTSVoiceName();
+            return cell;
+        }
+        if (path.row == 1) { cell.textLabel.text=@"语速"; cell.accessoryView=self.ttsRateChoice; return cell; }
+        cell.textLabel.text=@"朗读最新建议";
+        cell.imageView.image=[UIImage systemImageNamed:@"speaker.wave.2.fill"];
+        cell.imageView.tintColor=UIColor.systemTealColor;
+        cell.selectionStyle=UITableViewCellSelectionStyleDefault;
+        cell.accessibilityHint=@"朗读最近生成的第一条建议，再点一次停止";
+        return cell;
+    }
     else if (path.section == 2) {
         UITextField *field = self.fields[2];
         field.translatesAutoresizingMaskIntoConstraints = NO;
@@ -586,6 +760,27 @@ static NSString *RPStyleInstruction(NSString *style) {
     [tableView deselectRowAtIndexPath:path animated:YES];
     if (path.section == 0 && path.row == 1 && self.onContext) self.onContext(self);
     if (path.section == 2 && path.row == 0) [self chooseStyle];
+    if (path.section == 3 && path.row == 0) [self chooseTTSVoice];
+    if (path.section == 3 && path.row == 2) {
+        NSString *latest = self.latestReply ? self.latestReply() : nil;
+        if (latest.length) [[RPTTS shared] speakText:latest];
+        else [self message:@"还没有生成建议。先在聊天里三击机器人开启建议，生成后再来朗读。"];
+    }
+}
+- (void)chooseTTSVoice {
+    UIAlertController *sheet=[UIAlertController alertControllerWithTitle:@"朗读音色" message:nil preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak RPSettings *weakSelf=self;
+    for (NSArray<NSString *> *voice in RPTTSVoices()) {
+        NSString *title=[voice[0] isEqualToString:RPTTSVoiceName()] ? [voice[0] stringByAppendingString:@" ✓"] : voice[0];
+        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(__unused UIAlertAction *action) {
+            [NSUserDefaults.standardUserDefaults setObject:voice[1] forKey:@"rp.ttsVoice"];
+            [weakSelf.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:0 inSection:3]] withRowAnimation:UITableViewRowAnimationNone];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView=self.view;
+    sheet.popoverPresentationController.sourceRect=CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+    [self presentViewController:sheet animated:YES completion:nil];
 }
 - (void)chooseStyle {
     if (!self.session.length) { [self message:@"未识别当前会话，无法选择会话风格。"]; return; }
@@ -777,6 +972,7 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
     self.replyBar.onToggle=^(BOOL on) { [weakSelf animateInlineToggle:on]; };
     self.replyBar.onRefresh=^{ [weakSelf generateInline:YES]; };
     self.replyBar.onSettings=^{ [weakSelf settings]; };
+    self.replyBar.onSpeak=^(NSString *text) { [[RPTTS shared] speakText:text]; };
     self.replyBar.onUnlock=^{ [weakSelf unlockChat]; };
     self.replyBar.onSend=^(NSString *text) { [weakSelf sendSuggestion:text]; };
     self.replyBar.onSelect=^(NSString *text) {
@@ -1533,6 +1729,13 @@ static NSArray<UIImage *> *RPRobotIconFrames(void) {
     settings.session=RPSession(self.chat);
     __weak RPProbe *weakSelf=self;
     settings.onContext=^(UIViewController *presenter) { [weakSelf readMessagesFrom:presenter]; };
+    settings.latestReply=^NSString *{
+        RPProbe *probe=weakSelf;
+        if ([probe.inlineReplies.firstObject isKindOfClass:NSString.class]) return probe.inlineReplies.firstObject;
+        NSDictionary *cached=probe.replyCache[probe.inlineSession ?: @""];
+        NSArray *cachedReplies=cached[@"replies"];
+        return [cachedReplies.firstObject isKindOfClass:NSString.class] ? cachedReplies.firstObject : nil;
+    };
     settings.onStyleChanged=^(__unused NSString *name) {
         RPProbe *probe=weakSelf; if (!probe) return;
         probe.inlineReplies=@[];

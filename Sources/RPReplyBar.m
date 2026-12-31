@@ -3,6 +3,7 @@
 @property(nonatomic,strong) UIButton *compact;
 @property(nonatomic,strong) UILabel *title;
 @property(nonatomic,strong) NSArray<UIButton *> *choices;
+@property(nonatomic,strong) NSArray<UIButton *> *speakButtons;
 @property(nonatomic,strong) UIButton *refresh;
 @property(nonatomic,strong) UIButton *settings;
 @property(nonatomic,strong) UILabel *usage;
@@ -42,6 +43,16 @@
             b.titleLabel.font=[UIFont systemFontOfSize:13]; b.titleLabel.numberOfLines=2; b.titleLabel.lineBreakMode=NSLineBreakByTruncatingTail;
             [b setTitleColor:UIColor.labelColor forState:UIControlStateNormal]; [b addTarget:self action:@selector(pick:) forControlEvents:UIControlEventTouchUpInside]; [b addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(longChoice:)]]; [self addSubview:b]; [buttons addObject:b];
         } self.choices=buttons;
+        NSMutableArray *speakers=[NSMutableArray array];
+        for (NSUInteger i=0;i<3;i++) {
+            UIButton *sp=[UIButton buttonWithType:UIButtonTypeSystem]; sp.tag=i;
+            UIImageSymbolConfiguration *cfg=[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightMedium];
+            [sp setImage:[UIImage systemImageNamed:@"speaker.wave.2.fill" withConfiguration:cfg] forState:UIControlStateNormal];
+            sp.tintColor=UIColor.systemTealColor; sp.backgroundColor=UIColor.tertiarySystemFillColor; sp.layer.cornerRadius=12;
+            sp.accessibilityLabel=@"朗读这条建议";
+            [sp addTarget:self action:@selector(speak:) forControlEvents:UIControlEventTouchUpInside];
+            [self addSubview:sp]; [speakers addObject:sp];
+        } self.speakButtons=speakers;
         self.footerHint=[UILabel new]; self.footerHint.text=@"点击填入 · 长按可发送"; self.footerHint.font=[UIFont systemFontOfSize:10]; self.footerHint.textColor=UIColor.secondaryLabelColor; [self addSubview:self.footerHint];
         self.usage=[UILabel new]; self.usage.font=[UIFont systemFontOfSize:10]; self.usage.textColor=UIColor.secondaryLabelColor; self.usage.textAlignment=NSTextAlignmentRight; self.usage.lineBreakMode=NSLineBreakByTruncatingTail; [self addSubview:self.usage];
         self.unlock=[self action:@"解锁畅聊" selector:@selector(unlockTapped)]; self.unlock.titleLabel.font=[UIFont systemFontOfSize:11 weight:UIFontWeightSemibold]; self.unlock.tintColor=UIColor.systemBlueColor; self.unlock.accessibilityLabel=@"配置自定义服务以解锁畅聊";
@@ -90,6 +101,7 @@
 - (void)longChoice:(UILongPressGestureRecognizer *)gesture { if(gesture.state==UIGestureRecognizerStateBegan) { UIButton *b=(UIButton *)gesture.view; if(b.enabled && b.tag<(NSInteger)self.replies.count && self.onSend) self.onSend(self.replies[b.tag]); } }
 - (void)compactTapped { if(self.onToggle) self.onToggle(YES); }
 - (void)changed { if(self.onToggle) self.onToggle(self.toggle.on); [self setNeedsLayout]; }
+- (void)speak:(UIButton *)b { if(b.tag < (NSInteger)self.replies.count && self.onSpeak) self.onSpeak(self.replies[b.tag]); }
 - (void)pick:(UIButton *)b { if(b.tag < (NSInteger)self.replies.count && self.onSelect) self.onSelect(self.replies[b.tag]); }
 - (void)refreshTapped { if(self.onRefresh) self.onRefresh(); }
 - (void)unlockTapped { if(self.onUnlock) self.onUnlock(); }
@@ -123,6 +135,7 @@
         BOOL available=index<self.replies.count;
         [choice setTitle:available ? self.replies[index] : nil forState:UIControlStateNormal];
         choice.enabled=available && !busy;
+        self.speakButtons[index].enabled=available && !busy;
     }
     self.refresh.enabled=!busy;
     [self.refresh setTitle:busy ? @"生成中…" : @"换一批" forState:UIControlStateNormal];
@@ -164,7 +177,9 @@
     for (NSUInteger index=0; index<self.choices.count; index++) {
         UIButton *choice=self.choices[index];
         choice.hidden=YES; // Variant B
-        choice.frame=CGRectMake(8,34+index*50,MAX(0,w-16),44);
+        choice.frame=CGRectMake(8,34+index*50,MAX(0,w-68),44);
+        self.speakButtons[index].hidden=YES; // Variant B, follows candidates
+        self.speakButtons[index].frame=CGRectMake(MAX(8,w-52),34+index*50,44,44);
         choice.accessibilityHint=self.lacksTextComposer ? @"切回键盘后可填入或发送" : @"点击填入输入框，长按可直接发送";
     }
     CGFloat cardHeight=[self stateCardHeightForWidth:w];

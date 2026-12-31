@@ -26,7 +26,7 @@ SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 LIBRARY="$output/XQReplyProbe.dylib"
 xcrun clang -isysroot "$SDK" -target arm64-apple-ios14.0 \
   -I "$header_dir" -dynamiclib -fobjc-arc -fmodules -fmodules-cache-path=dist/clang-module-cache -Wall -Wextra -Werror \
-  -O2 -framework UIKit -framework Foundation -framework Security -framework Vision -framework ImageIO -framework NaturalLanguage \
+  -O2 -framework UIKit -framework Foundation -framework Security -framework Vision -framework ImageIO -framework NaturalLanguage -framework AVFoundation \
   -install_name "@rpath/${LIBRARY##*/}" \
   Sources/ReplyProbe.m Sources/RPJevClient.m Sources/RPFeatures.m Sources/RPMedia.m Sources/RPVoice.m Sources/RPVoiceAuto.m Sources/RPReplyBar.m -o "$LIBRARY"
 /usr/bin/codesign --force --sign - --timestamp=none "$LIBRARY"
