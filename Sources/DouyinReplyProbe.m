@@ -611,7 +611,7 @@ static NSArray<UIImage *> *DRPRobotIconFrames(void) {
 }
 
 - (void)setSpeakingText:(NSString *)text {
-    self.speakingText = text;
+    _speakingText = [text copy];
     for (NSUInteger i = 0; i < self.speakButtons.count; i++) {
         BOOL active = text.length > 0 && i < self.replies.count && [self.replies[i] isEqualToString:text];
         NSString *symbol = active ? @"stop.circle.fill" : @"speaker.wave.2.fill";
