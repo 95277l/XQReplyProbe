@@ -8,7 +8,7 @@
 #import "RPVoice.h"
 #import "RPReplyBar.h"
 
-static NSString *const RPVersion = @"0.8.48";
+static NSString *const RPVersion = @"0.8.49";
 static NSString *RPCustomGenerationBase(void) {
     NSString *base=[NSUserDefaults.standardUserDefaults stringForKey:@"rp.baseURL"];
     return base ?: @"";
@@ -762,6 +762,8 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
 @property(nonatomic, copy) NSString *routeSession;
 @property(nonatomic, strong) UIView *attachmentEntry;
 @property(nonatomic) NSTimeInterval suppressAttachmentTapUntil;
+@property(nonatomic) NSUInteger attachmentTapCount;
+@property(nonatomic) NSTimeInterval attachmentFirstTapAt;
 @property(nonatomic, strong) NSMapTable<UIView *, NSDictionary *> *shiftedCells;
 @end
 
@@ -1386,6 +1388,7 @@ static NSArray<UIImage *> *RPRobotIconFrames(void) {
     if (gesture.state != UIGestureRecognizerStateBegan) return;
     // Suppress the TouchUpInside that fires when the finger lifts after a long press.
     self.suppressAttachmentTapUntil = NSDate.timeIntervalSinceReferenceDate + 1.0;
+    self.attachmentTapCount = 0;
     [self removeAttachmentEntry];
     [self.focused resignFirstResponder];
     [self.chat.view endEditing:YES];
@@ -1396,8 +1399,29 @@ static NSArray<UIImage *> *RPRobotIconFrames(void) {
 }
 
 - (void)attachmentEntryTapped {
-    // Tap does nothing: AI suggestions are no longer toggled by tapping the
-    // robot icon. Long press still opens settings.
+    // Triple tap within 0.8s silently toggles AI suggestions; single and
+    // double taps do nothing. Long press still opens settings.
+    NSTimeInterval now = NSDate.timeIntervalSinceReferenceDate;
+    if (now < self.suppressAttachmentTapUntil) { self.attachmentTapCount = 0; return; }
+    if (self.attachmentTapCount == 0 || now - self.attachmentFirstTapAt > 0.8) {
+        self.attachmentTapCount = 1;
+        self.attachmentFirstTapAt = now;
+        return;
+    }
+    self.attachmentTapCount += 1;
+    if (self.attachmentTapCount < 3) return;
+    self.attachmentTapCount = 0;
+    BOOL on = !self.inlineEnabled;
+    // Silent: never trigger the consent alert or notices from here.
+    if (on && (![NSUserDefaults.standardUserDefaults boolForKey:@"rp.autoConsent"] ||
+               !RPSession(self.chat).length)) return;
+    [self removeAttachmentEntry];
+    [self.focused resignFirstResponder];
+    [self.chat.view endEditing:YES];
+    __weak RPProbe *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf animateInlineToggle:on];
+    });
 }
 
 - (UIView *)attachmentCellForLabel:(UIView *)label rowHeight:(CGFloat)rowHeight window:(UIWindow *)window {
