@@ -8,7 +8,7 @@
 #import "RPVoice.h"
 #import "RPReplyBar.h"
 
-static NSString *const RPVersion = @"0.8.41";
+static NSString *const RPVersion = @"0.8.42";
 static NSString *RPCustomGenerationBase(void) {
     NSString *base=[NSUserDefaults.standardUserDefaults stringForKey:@"rp.baseURL"];
     return base ?: @"";
@@ -1139,9 +1139,202 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
     });
 }
 
+
+// Telegram robot emoji style icon, drawn in code (no image assets).
+// Frame params: head scaleX, face shiftX, tilt degrees, eye open (1/0),
+// mouth (0 teeth, 1 small o, 2 grin, 3 smile, 4 flat line), antenna ball scale, bob Y.
+static UIImage *RPRobotIconFrame(NSInteger frame) {
+    static const CGFloat params[][7] = {
+        {1.00,  0,  0, 1, 0, 1.00, 0},
+        {1.00,  0,  0, 1, 0, 1.00, 0},
+        {0.94, -3, -3, 1, 1, 1.00, 0},
+        {0.92, -4, -4, 1, 1, 1.05, 0},
+        {0.94,  3,  3, 1, 2, 1.00, 0},
+        {0.92,  4,  4, 1, 2, 1.05, 0},
+        {1.00,  0,  0, 1, 3, 1.00, 0},
+        {0.94, -3, -3, 1, 3, 1.00, 0},
+        {1.00,  0,  0, 1, 3, 1.00, 0},
+        {1.00,  0,  0, 0, 2, 1.18, -1},
+        {1.00,  0,  0, 1, 0, 0.88, 1},
+        {1.00,  0,  0, 1, 0, 1.00, 0},
+        {1.00,  0,  0, 1, 4, 1.00, 0},
+        {0.95,  2,  2, 1, 1, 1.00, 0},
+        {1.00,  0,  0, 1, 2, 1.10, -1},
+        {1.00,  0,  0, 0, 3, 1.00, 0},
+        {1.00,  0,  0, 1, 0, 1.00, 0},
+        {1.00,  0,  0, 1, 0, 1.00, 0},
+    };
+    const CGFloat *par = params[frame % (NSInteger)(sizeof(params) / sizeof(params[0]))];
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.opaque = NO;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(100, 100) format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *rendererContext) {
+        CGContextRef ctx = rendererContext.CGContext;
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        void (^fillGradient)(CGRect, NSArray<UIColor *> *) = ^(CGRect rect, NSArray<UIColor *> *colors) {
+            NSMutableArray *cgColors = [NSMutableArray array];
+            for (UIColor *color in colors) [cgColors addObject:(id)color.CGColor];
+            CGGradientRef gradient = CGGradientCreateWithColors(space, (__bridge CFArrayRef)cgColors, NULL);
+            CGContextDrawLinearGradient(ctx, gradient,
+                CGPointMake(CGRectGetMidX(rect), CGRectGetMinY(rect)),
+                CGPointMake(CGRectGetMidX(rect), CGRectGetMaxY(rect)), 0);
+            CGGradientRelease(gradient);
+        };
+        UIColor *(^rgb)(CGFloat, CGFloat, CGFloat) = ^UIColor *(CGFloat r, CGFloat g, CGFloat b) {
+            return [UIColor colorWithRed:r / 255 green:g / 255 blue:b / 255 alpha:1];
+        };
+
+        // Head turn (scaleX + shift + tilt) and bob.
+        CGContextTranslateCTM(ctx, 50, 55);
+        CGContextRotateCTM(ctx, par[2] * M_PI / 180);
+        CGContextScaleCTM(ctx, par[0], 1);
+        CGContextTranslateCTM(ctx, -50 + par[1], -55 + par[6]);
+
+        // Red side ears (far ear grows when turning, like the 3D original).
+        CGFloat leftEarW = par[1] > 0 ? 11 : 8;
+        CGFloat rightEarW = par[1] < 0 ? 11 : 8;
+        for (NSArray<NSNumber *> *earInfo in @[@[@(9 - leftEarW), @(leftEarW)], @[@91, @(rightEarW)]]) {
+            CGFloat earX = earInfo[0].doubleValue, earW = earInfo[1].doubleValue;
+            UIBezierPath *ear = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(earX, 42, earW, 30) cornerRadius:4];
+            [rgb(200, 10, 30) setFill];
+            [ear fill];
+            UIBezierPath *earShine = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(earX + 1.5, 45, 2.5, 24) cornerRadius:1.2];
+            [[UIColor colorWithWhite:1 alpha:0.45] setFill];
+            [earShine fill];
+        }
+
+        // Cyan gradient head.
+        CGRect headRect = CGRectMake(9, 22, 82, 74);
+        UIBezierPath *head = [UIBezierPath bezierPathWithRoundedRect:headRect cornerRadius:16];
+        CGContextSaveGState(ctx);
+        [head addClip];
+        fillGradient(headRect, @[rgb(205, 245, 240), rgb(120, 215, 215), rgb(18, 145, 168)]);
+        [[UIColor colorWithWhite:1 alpha:0.35] setFill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(18, 24, 64, 20)] fill];
+        CGContextRestoreGState(ctx);
+        [rgb(10, 105, 125) setStroke];
+        head.lineWidth = 2.5;
+        [head stroke];
+
+        // Antenna: purple base, orange ball (scales up/down).
+        UIBezierPath *base = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(34, 15, 32, 14)];
+        [rgb(105, 35, 160) setFill];
+        [base fill];
+        CGFloat ballR = 10 * par[5];
+        CGRect ballRect = CGRectMake(50 - ballR, 11 - ballR, ballR * 2, ballR * 2);
+        CGContextSaveGState(ctx);
+        [[UIBezierPath bezierPathWithOvalInRect:ballRect] addClip];
+        fillGradient(ballRect, @[rgb(255, 205, 40), rgb(255, 120, 0)]);
+        [[UIColor colorWithWhite:1 alpha:0.55] setFill];
+        [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(50 - ballR * 0.6, 11 - ballR * 0.75, ballR * 0.7, ballR * 0.5)] fill];
+        CGContextRestoreGState(ctx);
+
+        // Big ring eyes; blink turns them into cyan discs with a dark line.
+        for (NSNumber *eyeX in @[@32, @68]) {
+            CGFloat cx = eyeX.doubleValue;
+            [rgb(8, 70, 130) setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - 13, 43, 26, 26)] fill];
+            [rgb(0, 195, 235) setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - 10.5, 45.5, 21, 21)] fill];
+            if (par[3] > 0.5) {
+                [UIColor.whiteColor setFill];
+                [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - 6.5, 49.5, 13, 13)] fill];
+                CGContextSaveGState(ctx);
+                [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(cx - 6.5, 49.5, 13, 13)] addClip];
+                [[UIColor colorWithWhite:0.75 alpha:0.55] setFill];
+                [[UIBezierPath bezierPathWithRect:CGRectMake(cx - 6.5, 58, 13, 5)] fill];
+                CGContextRestoreGState(ctx);
+            } else {
+                [rgb(8, 90, 140) setStroke];
+                UIBezierPath *lid = [UIBezierPath bezierPath];
+                [lid moveToPoint:CGPointMake(cx - 8, 56)];
+                [lid addLineToPoint:CGPointMake(cx + 8, 56)];
+                lid.lineWidth = 2.5;
+                lid.lineCapStyle = kCGLineCapRound;
+                [lid stroke];
+            }
+        }
+
+        // Red triangle nose.
+        UIBezierPath *nose = [UIBezierPath bezierPath];
+        [nose moveToPoint:CGPointMake(50, 55)];
+        [nose addLineToPoint:CGPointMake(41, 74)];
+        [nose addLineToPoint:CGPointMake(59, 74)];
+        [nose closePath];
+        CGContextSaveGState(ctx);
+        [nose addClip];
+        fillGradient(CGRectMake(41, 55, 18, 19), @[rgb(255, 70, 80), rgb(200, 5, 35)]);
+        CGContextRestoreGState(ctx);
+        [rgb(140, 0, 25) setStroke];
+        nose.lineWidth = 2;
+        nose.lineJoinStyle = kCGLineJoinRound;
+        [nose stroke];
+
+        // Mouth variants.
+        NSInteger mouthKind = (NSInteger)par[4];
+        if (mouthKind == 0 || mouthKind == 2) {
+            // Teeth mouth; grin is wider and curved up.
+            CGRect mouthRect = mouthKind == 0 ? CGRectMake(30, 80, 40, 11) : CGRectMake(28, 78, 44, 13);
+            UIBezierPath *mouth = [UIBezierPath bezierPathWithRoundedRect:mouthRect cornerRadius:mouthRect.size.height / 2];
+            [UIColor.whiteColor setFill];
+            [mouth fill];
+            [rgb(15, 60, 75) setStroke];
+            mouth.lineWidth = 2.2;
+            [mouth stroke];
+            CGContextSaveGState(ctx);
+            [mouth addClip];
+            [rgb(15, 60, 75) setStroke];
+            for (NSNumber *lineX in @[@40, @50, @60]) {
+                UIBezierPath *line = [UIBezierPath bezierPath];
+                [line moveToPoint:CGPointMake(lineX.doubleValue, CGRectGetMinY(mouthRect))];
+                [line addLineToPoint:CGPointMake(lineX.doubleValue, CGRectGetMaxY(mouthRect))];
+                line.lineWidth = 1.8;
+                [line stroke];
+            }
+            CGContextRestoreGState(ctx);
+        } else if (mouthKind == 1) {
+            [UIColor.whiteColor setFill];
+            [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(45.5, 80, 9, 9)] fill];
+            [rgb(15, 60, 75) setStroke];
+            UIBezierPath *o = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(45.5, 80, 9, 9)];
+            o.lineWidth = 2;
+            [o stroke];
+        } else if (mouthKind == 3) {
+            [rgb(15, 60, 75) setStroke];
+            UIBezierPath *smile = [UIBezierPath bezierPath];
+            [smile moveToPoint:CGPointMake(38, 82)];
+            [smile addQuadCurveToPoint:CGPointMake(62, 82) controlPoint:CGPointMake(50, 92)];
+            smile.lineWidth = 2.5;
+            smile.lineCapStyle = kCGLineCapRound;
+            [smile stroke];
+        } else {
+            [rgb(15, 60, 75) setStroke];
+            UIBezierPath *flat = [UIBezierPath bezierPath];
+            [flat moveToPoint:CGPointMake(42, 85)];
+            [flat addLineToPoint:CGPointMake(58, 85)];
+            flat.lineWidth = 2.5;
+            flat.lineCapStyle = kCGLineCapRound;
+            [flat stroke];
+        }
+        CGColorSpaceRelease(space);
+    }];
+}
+
+static NSArray<UIImage *> *RPRobotIconFrames(void) {
+    static NSArray<UIImage *> *frames;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableArray<UIImage *> *images = [NSMutableArray array];
+        for (NSInteger i = 0; i < 18; i++) [images addObject:RPRobotIconFrame(i)];
+        frames = [images copy];
+    });
+    return frames;
+}
+
 #pragma mark - Attachment panel entry (5th slot, before 问小微)
 
 - (void)removeAttachmentEntry {
+    [(UIImageView *)[self.attachmentEntry viewWithTag:2] stopAnimating];
     [self.attachmentEntry removeFromSuperview];
     self.attachmentEntry = nil;
     // Restore any WeChat cells we shifted right, if they are still where we left them.
@@ -1157,31 +1350,23 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
 }
 
 - (UIView *)attachmentEntryView {
-    if (self.attachmentEntry) return self.attachmentEntry;
+    if (self.attachmentEntry) {
+        UIImageView *icon = (UIImageView *)[self.attachmentEntry viewWithTag:2];
+        if (!icon.isAnimating) [icon startAnimating];
+        return self.attachmentEntry;
+    }
     UIView *entry = [UIView new];
     entry.tag = 0x5250;
     entry.accessibilityLabel = @"回复助手";
     entry.accessibilityTraits = UIAccessibilityTraitButton;
-    UIView *iconBackground = [UIView new];
-    iconBackground.tag = 1;
-    iconBackground.userInteractionEnabled = NO;
-    iconBackground.backgroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
-        return traits.userInterfaceStyle == UIUserInterfaceStyleDark
-            ? [UIColor colorWithWhite:1 alpha:0.12] : [UIColor colorWithWhite:0 alpha:0.06];
-    }];
-    iconBackground.layer.cornerRadius = 16;
-    iconBackground.layer.masksToBounds = YES;
-    [entry addSubview:iconBackground];
-    UIImageView *icon = [[UIImageView alloc] initWithImage:
-        [UIImage systemImageNamed:@"text.bubble"
-                withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:27 weight:UIImageSymbolWeightRegular]]];
+    UIImageView *icon = [[UIImageView alloc] initWithImage:RPRobotIconFrames().firstObject];
     icon.tag = 2;
     icon.userInteractionEnabled = NO;
-    icon.contentMode = UIViewContentModeCenter;
-    icon.tintColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
-        return traits.userInterfaceStyle == UIUserInterfaceStyleDark
-            ? [UIColor colorWithWhite:0.92 alpha:1] : [UIColor colorWithWhite:0.15 alpha:1];
-    }];
+    icon.contentMode = UIViewContentModeScaleAspectFit;
+    icon.animationImages = RPRobotIconFrames();
+    icon.animationDuration = 3.6;
+    icon.animationRepeatCount = 0;
+    [icon startAnimating];
     [entry addSubview:icon];
     UILabel *label = [UILabel new];
     label.tag = 3;
@@ -1303,7 +1488,6 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
     CGFloat iconSize = MIN(columnWidth - 28, 64);
     CGFloat entryY = firstCenter.y + rowHeight - (6 + iconSize + 6 + 10);
     entry.frame = CGRectMake(firstCenter.x - columnWidth / 2, entryY, columnWidth, rowHeight);
-    [entry viewWithTag:1].frame = CGRectMake((columnWidth - iconSize) / 2, 6, iconSize, iconSize);
     [entry viewWithTag:2].frame = CGRectMake((columnWidth - iconSize) / 2, 6, iconSize, iconSize);
     [entry viewWithTag:3].frame = CGRectMake(-10, 6 + iconSize + 6, columnWidth + 20, 20);
     [entry viewWithTag:4].frame = entry.bounds;
