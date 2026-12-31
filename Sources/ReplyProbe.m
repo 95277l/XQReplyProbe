@@ -8,7 +8,7 @@
 #import "RPVoice.h"
 #import "RPReplyBar.h"
 
-static NSString *const RPVersion = @"0.8.42";
+static NSString *const RPVersion = @"0.8.43";
 static NSString *RPCustomGenerationBase(void) {
     NSString *base=[NSUserDefaults.standardUserDefaults stringForKey:@"rp.baseURL"];
     return base ?: @"";
@@ -1368,17 +1368,6 @@ static NSArray<UIImage *> *RPRobotIconFrames(void) {
     icon.animationRepeatCount = 0;
     [icon startAnimating];
     [entry addSubview:icon];
-    UILabel *label = [UILabel new];
-    label.tag = 3;
-    label.text = @"回复助手";
-    label.font = [UIFont systemFontOfSize:13];
-    label.textAlignment = NSTextAlignmentCenter;
-    label.userInteractionEnabled = NO;
-    label.textColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
-        return traits.userInterfaceStyle == UIUserInterfaceStyleDark
-            ? [UIColor colorWithWhite:0.85 alpha:1] : [UIColor colorWithWhite:0.25 alpha:1];
-    }];
-    [entry addSubview:label];
     UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
     button.tag = 4;
     button.accessibilityLabel = @"回复助手";
@@ -1488,8 +1477,9 @@ static NSArray<UIImage *> *RPRobotIconFrames(void) {
     CGFloat iconSize = MIN(columnWidth - 28, 64);
     CGFloat entryY = firstCenter.y + rowHeight - (6 + iconSize + 6 + 10);
     entry.frame = CGRectMake(firstCenter.x - columnWidth / 2, entryY, columnWidth, rowHeight);
+    // No name label: icon alone, vertically centered in the cell's icon area
+    // (aligned with 问小微's icon), entry keeps the full row height as tap area.
     [entry viewWithTag:2].frame = CGRectMake((columnWidth - iconSize) / 2, 6, iconSize, iconSize);
-    [entry viewWithTag:3].frame = CGRectMake(-10, 6 + iconSize + 6, columnWidth + 20, 20);
     [entry viewWithTag:4].frame = entry.bounds;
     if (entry.superview != window) [window addSubview:entry];
     [window bringSubviewToFront:entry];
