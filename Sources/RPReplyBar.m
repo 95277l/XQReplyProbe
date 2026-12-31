@@ -100,9 +100,12 @@
     return MAX(62,29+detailHeight+10);
 }
 - (CGFloat)preferredHeightForWidth:(CGFloat)width {
-    if (!self.toggle.on) return 64;
-    CGFloat chrome = self.replies.count || self.usage.text.length ? 92 : 76;
-    return chrome + (self.replies.count ? 50 * self.replies.count : [self stateCardHeightForWidth:width]+4);
+    // Variant A (v0.8.46): no title/switch/gear row and no compact
+    // "开启 AI 回复建议" entry; off state takes no space at all
+    // (robot icon short-press toggles, long-press opens settings).
+    if (!self.toggle.on) return 0;
+    // Refresh row (32) + candidates/state card + bottom padding (6).
+    return 34 + (self.replies.count ? 50 * self.replies.count : [self stateCardHeightForWidth:width]+6);
 }
 - (void)showGenerationFailure:(NSString *)status {
     [self showReplies:@[] status:status busy:NO];
@@ -139,12 +142,16 @@
     [super layoutSubviews]; CGFloat w=self.bounds.size.width;
     BOOL expanded=self.toggle.on;
     CGFloat compactWidth=MIN(MAX(0,w-16),MAX(156,ceil(self.compact.intrinsicContentSize.width)));
-    self.compact.hidden=expanded;
+    // Variant A: compact entry, title, switch, gear, footer hint and
+    // usage/unlock never show; only candidates + refresh remain.
+    // Toggle object stays as the on/off state holder for the robot icon.
+    self.compact.hidden=YES;
     self.compact.frame=CGRectMake((w-compactWidth)/2,10,compactWidth,44);
-    self.toggle.hidden=self.title.hidden=self.refresh.hidden=self.settings.hidden=!expanded;
-    BOOL showsUsage=expanded && self.usage.text.length>0;
-    self.usage.hidden=self.unlock.hidden=!showsUsage;
-    self.footerHint.hidden=!expanded || !self.replies.count;
+    self.toggle.hidden=self.title.hidden=self.settings.hidden=YES;
+    self.refresh.hidden=!expanded;
+    BOOL showsUsage=NO;
+    self.usage.hidden=self.unlock.hidden=YES;
+    self.footerHint.hidden=YES;
     self.footerHint.text=self.keptAfterRefreshFailure ? @"换一批失败 · 已保留上批" :
         (self.lacksTextComposer ? @"切回键盘后可填入或发送" : @"点击填入 · 长按可发送");
     self.stateCard.hidden=!expanded || self.replies.count>0;
@@ -155,15 +162,15 @@
     self.title.frame=CGRectMake(8,0,titleWidth,34);
     self.toggle.center=CGPointMake(CGRectGetMaxX(self.title.frame)+6+CGRectGetWidth(self.toggle.frame)/2,17);
     self.settings.frame=CGRectMake(w-38,2,30,30);
-    self.refresh.frame=CGRectMake(w-92,35,84,28);
+    self.refresh.frame=CGRectMake(w-92,1,84,28);
     for (NSUInteger index=0; index<self.choices.count; index++) {
         UIButton *choice=self.choices[index];
         choice.hidden=!expanded || index>=self.replies.count;
-        choice.frame=CGRectMake(8,68+index*50,MAX(0,w-16),44);
+        choice.frame=CGRectMake(8,34+index*50,MAX(0,w-16),44);
         choice.accessibilityHint=self.lacksTextComposer ? @"切回键盘后可填入或发送" : @"点击填入输入框，长按可直接发送";
     }
     CGFloat cardHeight=[self stateCardHeightForWidth:w];
-    self.stateCard.frame=CGRectMake(8,68,MAX(0,w-16),cardHeight);
+    self.stateCard.frame=CGRectMake(8,34,MAX(0,w-16),cardHeight);
     self.stateIcon.frame=CGRectMake(10,19,24,24);
     self.spinner.center=CGPointMake(22,31);
     CGFloat detailWidth=MAX(0,CGRectGetWidth(self.stateCard.bounds)-54);
