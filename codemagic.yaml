@@ -1,0 +1,13 @@
+workflows:
+  ios-dylib:
+    name: XQReplyProbe dylib
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: Build dylib
+        script: bash build.sh --public
+    artifacts:
+      - dist/public/XQReplyProbe.dylib
+      - dist/public/SHA256.txt
