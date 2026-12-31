@@ -8,7 +8,7 @@
 #import "RPVoice.h"
 #import "RPReplyBar.h"
 
-static NSString *const RPVersion = @"0.8.43";
+static NSString *const RPVersion = @"0.8.44";
 static NSString *RPCustomGenerationBase(void) {
     NSString *base=[NSUserDefaults.standardUserDefaults stringForKey:@"rp.baseURL"];
     return base ?: @"";
@@ -1378,12 +1378,17 @@ static NSArray<UIImage *> *RPRobotIconFrames(void) {
 }
 
 - (void)attachmentEntryTapped {
+    // Silent toggle: same path as the reply bar switch, no settings, no alerts.
+    BOOL on = !self.inlineEnabled;
     [self removeAttachmentEntry];
     [self.focused resignFirstResponder];
     [self.chat.view endEditing:YES];
+    if (on && (!RPSession(self.chat).length ||
+               ![NSUserDefaults.standardUserDefaults boolForKey:@"rp.autoConsent"])) return;
     __weak RPProbe *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [weakSelf settings];
+        RPProbe *probe = weakSelf;
+        if (probe && probe.inlineEnabled != on) [probe animateInlineToggle:on];
     });
 }
 
