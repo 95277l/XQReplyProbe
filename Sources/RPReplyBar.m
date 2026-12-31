@@ -139,7 +139,6 @@
 }
 - (void)layoutSubviews {
     [super layoutSubviews]; CGFloat w=self.bounds.size.width;
-    BOOL expanded=self.toggle.on;
     CGFloat compactWidth=MIN(MAX(0,w-16),MAX(156,ceil(self.compact.intrinsicContentSize.width)));
     // Variant A: compact entry, title, switch, gear, footer hint and
     // usage/unlock never show; only candidates + refresh remain.
