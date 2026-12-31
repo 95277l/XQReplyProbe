@@ -10,10 +10,8 @@
 #import "RPReplyBar.h"
 #import "RPBuiltinConfig.h"
 
-static NSString *const RPVersion = @"0.8.31";
+static NSString *const RPVersion = @"0.8.32";
 static NSString *const RPAntDigitalBase = @"https://maas-api.antdigital.com/v1";
-static NSString *const RPDefaultJevURL = @"https://jevmodel.org/v1/systemone";
-static NSString *const RPDefaultJevModel = @"jev-latest";
 static NSString *const RPBuiltinProviderPreference = @"rp.builtinProvider";
 static NSString *RPBuiltinProvider(void) {
     NSString *provider=[NSUserDefaults.standardUserDefaults stringForKey:RPBuiltinProviderPreference];
@@ -415,9 +413,6 @@ static OSStatus RPSaveKey(NSString *key, NSString *account) {
     }
     return status;
 }
-static BOOL RPHasLegacyJevDefault(NSUserDefaults *defaults, NSString *savedURL) {
-    return ![defaults boolForKey:@"rp.judgeEndpointConfirmed"] && [savedURL isEqualToString:@"https://api.typesafe.ai"];
-}
 
 static NSDictionary<NSString *, NSString *> *RPStyleRules(void) {
     return @{
@@ -502,7 +497,7 @@ static NSString *RPPrivacyDeclaration(void) {
         ? @"聊天内容直连你在设置中选定的生成接口。自定义模式使用设置中显示的服务地址，内置模式使用随包配置的服务。"
         : @"聊天内容只发往设置中显示的生成服务。";
     return [destination stringByAppendingString:
-        @"插件没有自建服务器。开启自动建议后，会先在设备上筛选历史，再按需发送聊天上下文；筛选不调用网络。开启 JEV 后，上下文和候选还会直连你配置的 JEV 接口。\n\n"
+        @"插件没有自建服务器。开启自动建议后，会先在设备上筛选历史，再按需发送聊天上下文；筛选不调用网络。\n\n"
         @"聊天上下文和候选只在内存中临时使用。插件不将它们写入磁盘或日志，图片识别文字和微信已有的语音转写也一样。开启自动语音转写时，会调用微信自身的语音转写功能；音频处理是否联网及其留存规则由微信决定。\n\n"
         @"你填写的密钥保存在 iOS 钥匙串。接口服务商如何处理收到的数据，以其隐私政策为准。"];
 }
@@ -512,13 +507,10 @@ static NSString *RPPrivacyDeclaration(void) {
 @property(nonatomic, copy) NSString *session;
 @property(nonatomic, strong) UISwitch *autoVoiceTranscription;
 @property(nonatomic, strong) NSArray<UITextField *> *fields;
-@property(nonatomic, strong) UISwitch *judgeEnabled;
 @property(nonatomic, strong) UISegmentedControl *protocolChoice;
 @property(nonatomic, strong) UISegmentedControl *sourceChoice;
 @property(nonatomic, strong) RPJevClient *testClient;
 @property(nonatomic, copy) NSString *testStatus;
-@property(nonatomic, strong) RPJevClient *judgeTestClient;
-@property(nonatomic, copy) NSString *judgeTestStatus;
 @property(nonatomic, strong) UILabel *heroTitle;
 @property(nonatomic, strong) UILabel *heroDetail;
 @property(nonatomic, strong) UITextField *generationBase;
@@ -554,22 +546,17 @@ static NSString *RPPrivacyDeclaration(void) {
     [NSUserDefaults.standardUserDefaults registerDefaults:@{@"rp.autoConsent":@NO}];
     NSMutableArray *fields = [NSMutableArray array];
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    NSString *savedJudgeURL = [d stringForKey:@"rp.judgeBase"];
-    NSString *savedJudgeModel = [d stringForKey:@"rp.judgeModel"];
-    BOOL judgeKeyNeedsReentry = RPHasLegacyJevDefault(d, savedJudgeURL);
-    NSString *judgeKey = savedJudgeURL.length && !judgeKeyNeedsReentry ? RPReadKey(@"judge-key") : @"";
-    NSArray *values = @[ [d stringForKey:@"rp.model"] ?: @"", RPReadKey(@"api-key"), savedJudgeURL.length && !judgeKeyNeedsReentry ? savedJudgeURL : RPDefaultJevURL, savedJudgeModel.length ? savedJudgeModel : RPDefaultJevModel, judgeKey, [d stringForKey:@"rp.tone"] ?: @"自然、简洁、礼貌，不编造承诺" ];
-    NSArray *placeholders = @[@"模型 ID（手动填写）", @"生成 API Key（Keychain）",@"JEV 判断接口地址",@"JEV 模型 ID",judgeKeyNeedsReentry ? @"升级后请重新填写 JEV API Key" : @"JEV API Key（Keychain）",@"回复语气，可自行修改"];
+    NSArray *values = @[ [d stringForKey:@"rp.model"] ?: @"", RPReadKey(@"api-key"), [d stringForKey:@"rp.tone"] ?: @"自然、简洁、礼貌，不编造承诺" ];
+    NSArray *placeholders = @[@"模型 ID（手动填写）", @"生成 API Key（Keychain）", @"回复语气，可自行修改"];
     for (NSUInteger i = 0; i < values.count; i++) {
         UITextField *field = [UITextField new];
         field.text = values[i]; field.placeholder = placeholders[i];
         field.autocorrectionType = UITextAutocorrectionTypeNo;
         field.autocapitalizationType = UITextAutocapitalizationTypeNone;
         field.clearButtonMode = UITextFieldViewModeWhileEditing;
-        field.secureTextEntry = i == 1 || i == 4;
+        field.secureTextEntry = i == 1;
         field.font = [UIFont systemFontOfSize:14];
-        field.accessibilityLabel = @[@"生成模型", @"生成密钥", @"JEV接口", @"JEV模型", @"JEV密钥", @"回复语气"][i];
-        if (i>=2 && i<=4) [field addTarget:self action:@selector(judgeConfigurationChanged) forControlEvents:UIControlEventEditingChanged];
+        field.accessibilityLabel = @[@"生成模型", @"生成密钥", @"回复语气"][i];
         [fields addObject:field];
     }
     self.fields = fields;
@@ -588,7 +575,6 @@ static NSString *RPPrivacyDeclaration(void) {
     self.builtinProvider=RPBuiltinProvider();
     self.sourceChoice.selectedSegmentIndex = [d boolForKey:@"rp.useBuiltin"] ? 0 : 1;
     [self.sourceChoice addTarget:self action:@selector(sourceChanged) forControlEvents:UIControlEventValueChanged];
-    self.judgeEnabled = [UISwitch new]; self.judgeEnabled.on = [d boolForKey:@"rp.judgeEnabled"] && judgeKey.length > 0;
     self.autoVoiceTranscription=[UISwitch new];
     self.autoVoiceTranscription.on=self.session.length && [d boolForKey:[@"rp.autoVoice." stringByAppendingString:self.session]];
     [self.autoVoiceTranscription addTarget:self action:@selector(autoVoiceChanged:) forControlEvents:UIControlEventValueChanged];
@@ -625,20 +611,19 @@ static NSString *RPPrivacyDeclaration(void) {
         self.tableView.tableHeaderView=header;
     }
 }
-- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView { return 5; }
+- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView { return 4; }
 - (NSInteger)tableView:(__unused UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section==1 && self.sourceChoice.selectedSegmentIndex==0) return 5;
-    return [@[@2,@6,@5,@1,@2][section] integerValue];
+    return [@[@2,@6,@1,@2][section] integerValue];
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @[@"使用说明", @"模型服务", @"进阶 · JEV 判断", @"回复风格", @"诊断与帮助"][section];
+    return @[@"使用说明", @"模型服务", @"回复风格", @"诊断与帮助"][section];
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"自动转写仅在当前聊天内对可见语音触发微信转文字；开启后微信会处理语音，是否联网由微信决定。建议栏的语音转写文字才会进入模型上下文。回到后台会关闭建议并清空历史缓存。";
     if (section == 1 && self.sourceChoice.selectedSegmentIndex == 0) return [RPBuiltinProviderConfig(self.builtinProvider)[@"genKey"] length] ? [NSString stringWithFormat:@"内置服务共用每日 %lu 次，今日已用 %lu 次。测试连接不计次，北京时间零点重置。",(unsigned long)RPUsageLimit,(unsigned long)RPUsageCount()] : @"此内置服务缺少打包密钥，请切换服务，或重新打包。";
     if (section == 1) return @"可填写 HTTPS 根地址、版本前缀或与协议匹配的完整接口地址。测试连接会使用当前设置发送固定文本，服务商可能计费。";
-    if (section == 2) return @"启用后，聊天上下文会发给此处配置的 JEV 接口进行判断和排序。测试会使用当前填写的接口、模型和 Key 发送固定测试文本，无需先保存或开启。";
-    if (section == 3) return @"通用语气偏好适用于所有会话。在聊天建议栏可另选当前会话的风格，下次生成时生效。";
+    if (section == 2) return @"通用语气偏好适用于所有会话。在聊天建议栏可另选当前会话的风格，下次生成时生效。";
     return nil;
 }
 - (CGFloat)privacyBodyHeightForWidth:(CGFloat)width {
@@ -649,7 +634,7 @@ static NSString *RPPrivacyDeclaration(void) {
     return MAX(1,CGRectGetWidth(tableView.bounds)-margins.left-margins.right);
 }
 - (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
-    if (section != 4) return nil;
+    if (section != 3) return nil;
     CGFloat width=CGRectGetWidth(tableView.bounds);
     CGFloat leading=tableView.layoutMargins.left;
     CGFloat bodyWidth=[self privacyFooterTextWidthForTableView:tableView];
@@ -672,7 +657,7 @@ static NSString *RPPrivacyDeclaration(void) {
     return container;
 }
 - (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
-    if (section != 4) return UITableViewAutomaticDimension;
+    if (section != 3) return UITableViewAutomaticDimension;
     return 36+[self privacyBodyHeightForWidth:[self privacyFooterTextWidthForTableView:tableView]];
 }
 - (UITableViewCell *)tableView:(__unused UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
@@ -710,19 +695,12 @@ static NSString *RPPrivacyDeclaration(void) {
     }
     if (path.section == 0 && path.row == 0) { cell.textLabel.text = @"从聊天建议栏的齿轮打开设置"; cell.textLabel.numberOfLines=0; }
     else if (path.section == 0 && path.row == 1) { cell.textLabel.text=@"自动转写当前聊天语音"; cell.textLabel.numberOfLines=0; cell.accessoryView=self.autoVoiceTranscription; }
-    else if (path.section == 2 && path.row == 0) { cell.textLabel.text = @"启用 JEV 判断与排序"; cell.accessoryView = self.judgeEnabled; }
-    else if (path.section == 2 && path.row == 4) {
-        cell.textLabel.text=self.judgeTestStatus ?: @"测试 JEV 连接";
-        cell.textLabel.textColor=UIColor.systemBlueColor;
-        cell.textLabel.numberOfLines=0;
-        cell.selectionStyle=UITableViewCellSelectionStyleDefault;
-    } else if (path.section == 2 || path.section == 3) {
-        NSUInteger index = path.section == 2 ? path.row + 1 : 5;
-        UITextField *field = self.fields[index];
+    else if (path.section == 2) {
+        UITextField *field = self.fields[2];
         field.translatesAutoresizingMaskIntoConstraints = NO;
         [cell.contentView addSubview:field];
         [NSLayoutConstraint activateConstraints:@[[field.leadingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.leadingAnchor], [field.trailingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.trailingAnchor], [field.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:8], [field.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-8]]];
-    } else if (path.section == 4) {
+    } else if (path.section == 3) {
         cell.textLabel.text = @[@"查看运行诊断", @"导出诊断"][path.row];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         cell.selectionStyle = UITableViewCellSelectionStyleDefault;
@@ -749,8 +727,7 @@ static NSString *RPPrivacyDeclaration(void) {
         [self presentViewController:picker animated:YES completion:nil];
         return;
     }
-    if (path.section == 2 && path.row == 4) { [self testJudgeConnection]; return; }
-    if (path.section != 4) return;
+    if (path.section != 3) return;
     if (path.row == 0) {
         UIViewController *details = [UIViewController new];
         details.title = @"运行诊断";
@@ -789,7 +766,7 @@ static NSString *RPPrivacyDeclaration(void) {
     return sameServer ? RPReadKey(@"actor-key") : @"";
 }
 - (void)testConnection {
-    if (self.testClient || self.judgeTestClient) return;
+    if (self.testClient) return;
     [self.view endEditing:YES];
     NSCharacterSet *trim = NSCharacterSet.whitespaceAndNewlineCharacterSet;
     NSString *base=[self enteredGenerationBase];
@@ -817,54 +794,15 @@ static NSString *RPPrivacyDeclaration(void) {
         [strongSelf message:[NSString stringWithFormat:@"%@\n\n请求地址：%@",message,endpoint]];
     }];
 }
-- (void)judgeConfigurationChanged {
-    if (!self.judgeTestStatus) return;
-    [self.judgeTestClient cancel];
-    self.judgeTestClient=nil;
-    self.judgeTestStatus=nil;
-    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:4 inSection:2]] withRowAnimation:UITableViewRowAnimationNone];
-}
-- (void)testJudgeConnection {
-    if (self.judgeTestClient || self.testClient) return;
-    [self.view endEditing:YES];
-    NSCharacterSet *trim=NSCharacterSet.whitespaceAndNewlineCharacterSet;
-    NSDictionary *config=@{@"judgeBase":[self.fields[2].text ?: @"" stringByTrimmingCharactersInSet:trim],
-        @"judgeModel":[self.fields[3].text ?: @"" stringByTrimmingCharactersInSet:trim],
-        @"judgeKey":[self.fields[4].text ?: @"" stringByTrimmingCharactersInSet:trim]};
-    NSIndexPath *path=[NSIndexPath indexPathForRow:4 inSection:2];
-    self.judgeTestStatus=@"正在测试 JEV 连接…";
-    [self.tableView reloadRowsAtIndexPaths:@[path] withRowAnimation:UITableViewRowAnimationNone];
-    self.judgeTestClient=[[RPJevClient alloc] initWithConfig:config];
-    __weak RPSettings *weakSelf=self;
-    [self.judgeTestClient testJudgeConnection:^(BOOL success, NSString *message) {
-        RPSettings *settings=weakSelf;
-        if (!settings) return;
-        [settings.judgeTestClient cancel];
-        settings.judgeTestClient=nil;
-        settings.judgeTestStatus=success ? @"JEV 连接成功 · 重新测试" : @"JEV 连接失败 · 重新测试";
-        [settings.tableView reloadRowsAtIndexPaths:@[path] withRowAnimation:UITableViewRowAnimationNone];
-        [settings message:message];
-    }];
-}
 - (void)save {
     BOOL custom = self.sourceChoice.selectedSegmentIndex == 1;
     NSString *base = [self enteredGenerationBase];
     NSString *model = [self.fields[0].text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    NSCharacterSet *whitespace = NSCharacterSet.whitespaceAndNewlineCharacterSet;
-    NSString *judgeBase = [self.fields[2].text stringByTrimmingCharactersInSet:whitespace];
-    NSString *judgeModel = [self.fields[3].text stringByTrimmingCharactersInSet:whitespace];
-    NSString *judgeKey = [self.fields[4].text stringByTrimmingCharactersInSet:whitespace] ?: @"";
-    if ((judgeBase.length && !RPServiceURL(judgeBase,YES)) || (self.judgeEnabled.on && (!judgeBase.length || !judgeModel.length || !judgeKey.length))) {
-        [self message:@"请补全 JEV HTTPS 接口、模型和 Key，或关闭 JEV 判断层。"]; return;
-    }
-    if ([judgeKey rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound) { [self message:@"JEV Key 不能含换行。"]; return; }
     if (custom) {
         if (!RPGenerationURL(base,self.protocolChoice.selectedSegmentIndex == 1)) { [self message:@"请填写有效的 HTTPS 服务器地址，并确认地址与所选接口协议匹配。"]; return; }
         OSStatus status = RPSaveKey(self.fields[1].text ?: @"", @"api-key");
         if (status != errSecSuccess) { [self message:[NSString stringWithFormat:@"Keychain 保存失败（%d），配置未保存。", (int)status]]; return; }
     }
-    OSStatus judgeStatus = RPSaveKey(judgeKey, @"judge-key");
-    if (judgeStatus != errSecSuccess) { [self message:@"JEV Keychain 保存失败，请重试。"]; return; }
     if (custom && ![self savedActorKeyForBase:base].length && RPReadKey(@"actor-key").length && RPSaveKey(@"",@"actor-key") != errSecSuccess) {
         [self message:@"无法清除旧服务的额外鉴权值，请重试。"]; return;
     }
@@ -875,29 +813,22 @@ static NSString *RPPrivacyDeclaration(void) {
         [d setObject:model ?: @"" forKey:@"rp.model"];
         [d setObject:base forKey:@"rp.baseURL"];
     }
-    [d setObject:judgeBase ?: @"" forKey:@"rp.judgeBase"];
-    [d setBool:YES forKey:@"rp.judgeEndpointConfirmed"];
-    [d setObject:judgeModel ?: @"" forKey:@"rp.judgeModel"];
-    [d setObject:self.fields[5].text ?: @"" forKey:@"rp.tone"];
+    [d setObject:self.fields[2].text ?: @"" forKey:@"rp.tone"];
     if (custom) [d setBool:self.protocolChoice.selectedSegmentIndex == 1 forKey:@"rp.responses"];
-    [d setBool:self.judgeEnabled.on forKey:@"rp.judgeEnabled"];
+    [d setBool:NO forKey:@"rp.judgeEnabled"];
     [self.view endEditing:YES];
     [self message:@"配置已保存。打开聊天页回复助手，检查上下文后点击生成建议。"];
 }
 - (void)close {
     [self.testClient cancel]; self.testClient=nil;
-    [self.judgeTestClient cancel]; self.judgeTestClient=nil;
     [self dismissViewControllerAnimated:YES completion:nil];
 }
 @end
 
 static NSDictionary *RPCloudConfig(void) {
     NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-    NSString *judgeURL = [d stringForKey:@"rp.judgeBase"];
-    NSString *judgeModel = [d stringForKey:@"rp.judgeModel"];
-    BOOL hasSavedJevEndpoint = judgeURL.length && !RPHasLegacyJevDefault(d, judgeURL);
     NSMutableDictionary *config = [@{@"genBase":[d stringForKey:@"rp.baseURL"] ?: @"",@"genModel":[d stringForKey:@"rp.model"] ?: @"",@"genKey":RPReadKey(@"api-key"),@"actorKey":RPReadKey(@"actor-key"),@"responses":@([d boolForKey:@"rp.responses"]),
-        @"judgeBase":hasSavedJevEndpoint ? judgeURL : RPDefaultJevURL,@"judgeModel":judgeModel.length ? judgeModel : RPDefaultJevModel,@"judgeKey":hasSavedJevEndpoint ? RPReadKey(@"judge-key") : @"",@"judgeEnabled":@(hasSavedJevEndpoint && [d boolForKey:@"rp.judgeEnabled"]),@"tone":[d stringForKey:@"rp.tone"] ?: @"自然、简洁、礼貌"} mutableCopy];
+        @"judgeBase":@"",@"judgeModel":@"",@"judgeKey":@"",@"judgeEnabled":@NO,@"tone":[d stringForKey:@"rp.tone"] ?: @"自然、简洁、礼貌"} mutableCopy];
     config[@"builtin"]=@([d boolForKey:@"rp.useBuiltin"]);
     if ([d boolForKey:@"rp.useBuiltin"]) [config addEntriesFromDictionary:RPBuiltinConfig()];
     return config;
