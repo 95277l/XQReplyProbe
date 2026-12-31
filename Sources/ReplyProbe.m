@@ -499,7 +499,7 @@ static NSInteger RPTTSRateIndex(void) { // 0 slow, 1 normal, 2 fast
     if (!self.synthesizer) self.synthesizer = [AVSpeechSynthesizer new];
     AVSpeechUtterance *utterance = [AVSpeechUtterance speechUtteranceWithString:text];
     utterance.voice = [AVSpeechSynthesisVoice voiceWithLanguage:@"zh-CN"];
-    utterance.rate = @[@0.42, @0.52, @0.62][RPTTSRateIndex()].floatValue;
+    utterance.rate = ((NSNumber *)@[@0.42, @0.52, @0.62][RPTTSRateIndex()]).floatValue;
     [self.synthesizer speakUtterance:utterance];
 }
 - (NSString *)secMSGEC:(NSString *)token {
