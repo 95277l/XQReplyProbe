@@ -8,7 +8,7 @@
 #import "RPVoice.h"
 #import "RPReplyBar.h"
 
-static NSString *const RPVersion = @"0.8.44";
+static NSString *const RPVersion = @"0.8.45";
 static NSString *RPCustomGenerationBase(void) {
     NSString *base=[NSUserDefaults.standardUserDefaults stringForKey:@"rp.baseURL"];
     return base ?: @"";
@@ -761,6 +761,7 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
 @property(nonatomic) NSUInteger routeEpoch;
 @property(nonatomic, copy) NSString *routeSession;
 @property(nonatomic, strong) UIView *attachmentEntry;
+@property(nonatomic) NSTimeInterval suppressAttachmentTapUntil;
 @property(nonatomic, strong) NSMapTable<UIView *, NSDictionary *> *shiftedCells;
 @end
 
@@ -1372,12 +1373,30 @@ static NSArray<UIImage *> *RPRobotIconFrames(void) {
     button.tag = 4;
     button.accessibilityLabel = @"回复助手";
     [button addTarget:self action:@selector(attachmentEntryTapped) forControlEvents:UIControlEventTouchUpInside];
+    UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc]
+        initWithTarget:self action:@selector(attachmentEntryLongPressed:)];
+    longPress.minimumPressDuration = 0.5;
+    [button addGestureRecognizer:longPress];
     [entry addSubview:button];
     self.attachmentEntry = entry;
     return entry;
 }
 
+- (void)attachmentEntryLongPressed:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
+    // Suppress the TouchUpInside that fires when the finger lifts after a long press.
+    self.suppressAttachmentTapUntil = NSDate.timeIntervalSinceReferenceDate + 1.0;
+    [self removeAttachmentEntry];
+    [self.focused resignFirstResponder];
+    [self.chat.view endEditing:YES];
+    __weak RPProbe *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf settings];
+    });
+}
+
 - (void)attachmentEntryTapped {
+    if (NSDate.timeIntervalSinceReferenceDate < self.suppressAttachmentTapUntil) return;
     // Silent toggle: same path as the reply bar switch, no settings, no alerts.
     BOOL on = !self.inlineEnabled;
     [self removeAttachmentEntry];
