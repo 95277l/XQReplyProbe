@@ -1,6 +1,6 @@
 workflows:
-  ios-dylib:
-    name: XQReplyProbe dylib
+  douyin-reply-probe:
+    name: DouyinReplyProbe dylib
     instance_type: mac_mini_m2
     max_build_duration: 30
     environment:
@@ -9,5 +9,5 @@ workflows:
       - name: Build dylib
         script: bash build.sh --public
     artifacts:
-      - dist/public/XQReplyProbe.dylib
+      - dist/public/DouyinReplyProbe.dylib
       - dist/public/SHA256.txt
