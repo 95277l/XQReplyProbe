@@ -100,12 +100,11 @@
     return MAX(62,29+detailHeight+10);
 }
 - (CGFloat)preferredHeightForWidth:(CGFloat)width {
-    // Variant A (v0.8.46): no title/switch/gear row and no compact
-    // "开启 AI 回复建议" entry; off state takes no space at all
-    // (robot icon short-press toggles, long-press opens settings).
-    if (!self.toggle.on) return 0;
-    // Refresh row (32) + candidates/state card + bottom padding (6).
-    return 34 + (self.replies.count ? 50 * self.replies.count : [self stateCardHeightForWidth:width]+6);
+    // Variant B (v0.8.47): whole reply bar never shows and takes no
+    // space, on or off. Generation still runs; candidates stay unseen.
+    // Robot icon short-press toggles, long-press opens settings.
+    (void)width;
+    return 0;
 }
 - (void)showGenerationFailure:(NSString *)status {
     [self showReplies:@[] status:status busy:NO];
@@ -148,13 +147,13 @@
     self.compact.hidden=YES;
     self.compact.frame=CGRectMake((w-compactWidth)/2,10,compactWidth,44);
     self.toggle.hidden=self.title.hidden=self.settings.hidden=YES;
-    self.refresh.hidden=!expanded;
+    self.refresh.hidden=YES; // Variant B: refresh hidden too
     BOOL showsUsage=NO;
     self.usage.hidden=self.unlock.hidden=YES;
     self.footerHint.hidden=YES;
     self.footerHint.text=self.keptAfterRefreshFailure ? @"换一批失败 · 已保留上批" :
         (self.lacksTextComposer ? @"切回键盘后可填入或发送" : @"点击填入 · 长按可发送");
-    self.stateCard.hidden=!expanded || self.replies.count>0;
+    self.stateCard.hidden=YES; // Variant B
     self.stateIcon.hidden=self.busy;
     if (self.busy && !self.stateCard.hidden) [self.spinner startAnimating];
     else [self.spinner stopAnimating];
@@ -165,7 +164,7 @@
     self.refresh.frame=CGRectMake(w-92,1,84,28);
     for (NSUInteger index=0; index<self.choices.count; index++) {
         UIButton *choice=self.choices[index];
-        choice.hidden=!expanded || index>=self.replies.count;
+        choice.hidden=YES; // Variant B
         choice.frame=CGRectMake(8,34+index*50,MAX(0,w-16),44);
         choice.accessibilityHint=self.lacksTextComposer ? @"切回键盘后可填入或发送" : @"点击填入输入框，长按可直接发送";
     }
