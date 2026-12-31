@@ -2,7 +2,6 @@
 #import <objc/runtime.h>
 #import <os/log.h>
 #import <Security/Security.h>
-#import <mach-o/dyld.h>
 #import "RPJevClient.h"
 #import "RPFeatures.h"
 #import "RPMedia.h"
@@ -10,7 +9,7 @@
 #import "RPReplyBar.h"
 #import "RPBuiltinConfig.h"
 
-static NSString *const RPVersion = @"0.8.33";
+static NSString *const RPVersion = @"0.8.34";
 static NSString *const RPAntDigitalBase = @"https://maas-api.antdigital.com/v1";
 static NSString *const RPBuiltinProviderPreference = @"rp.builtinProvider";
 static NSString *RPBuiltinProvider(void) {
@@ -492,18 +491,7 @@ static NSString *RPStyleInstruction(NSString *style) {
 - (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
 @end
 
-static NSString *RPPrivacyDeclaration(void) {
-    NSString *destination = RPHasBuiltinService()
-        ? @"聊天内容直连你在设置中选定的生成接口。自定义模式使用设置中显示的服务地址，内置模式使用随包配置的服务。"
-        : @"聊天内容只发往设置中显示的生成服务。";
-    return [destination stringByAppendingString:
-        @"插件没有自建服务器。开启自动建议后，会先在设备上筛选历史，再按需发送聊天上下文；筛选不调用网络。\n\n"
-        @"聊天上下文和候选只在内存中临时使用。插件不将它们写入磁盘或日志，图片识别文字和微信已有的语音转写也一样。开启自动语音转写时，会调用微信自身的语音转写功能；音频处理是否联网及其留存规则由微信决定。\n\n"
-        @"你填写的密钥保存在 iOS 钥匙串。接口服务商如何处理收到的数据，以其隐私政策为准。"];
-}
-
 @interface RPSettings : UITableViewController
-@property(nonatomic, copy) NSString *diagnostics;
 @property(nonatomic, copy) NSString *session;
 @property(nonatomic, strong) UISwitch *autoVoiceTranscription;
 @property(nonatomic, strong) NSArray<UITextField *> *fields;
@@ -609,52 +597,18 @@ static NSString *RPPrivacyDeclaration(void) {
         self.tableView.tableHeaderView=header;
     }
 }
-- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView { return 4; }
+- (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView { return 3; }
 - (NSInteger)tableView:(__unused UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section==1 && self.sourceChoice.selectedSegmentIndex==0) return 4;
-    return [@[@2,@5,@1,@2][section] integerValue];
+    return [@[@2,@5,@1][section] integerValue];
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    return @[@"使用说明", @"模型服务", @"回复风格", @"诊断与帮助"][section];
+    return @[@"使用说明", @"模型服务", @"回复风格"][section];
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForFooterInSection:(NSInteger)section {
     if (section == 0) return @"自动转写仅在当前聊天内对可见语音触发微信转文字；开启后微信会处理语音，是否联网由微信决定。建议栏的语音转写文字才会进入模型上下文。回到后台会关闭建议并清空历史缓存。";
     if (section == 2) return @"通用语气偏好适用于所有会话。在聊天建议栏可另选当前会话的风格，下次生成时生效。";
     return nil;
-}
-- (CGFloat)privacyBodyHeightForWidth:(CGFloat)width {
-    return ceil([RPPrivacyDeclaration() boundingRectWithSize:CGSizeMake(width,CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:13]} context:nil].size.height)+2;
-}
-- (CGFloat)privacyFooterTextWidthForTableView:(UITableView *)tableView {
-    UIEdgeInsets margins=tableView.layoutMargins;
-    return MAX(1,CGRectGetWidth(tableView.bounds)-margins.left-margins.right);
-}
-- (UIView *)tableView:(UITableView *)tableView viewForFooterInSection:(NSInteger)section {
-    if (section != 3) return nil;
-    CGFloat width=CGRectGetWidth(tableView.bounds);
-    CGFloat leading=tableView.layoutMargins.left;
-    CGFloat bodyWidth=[self privacyFooterTextWidthForTableView:tableView];
-    CGFloat bodyTop=28;
-    CGFloat footerHeight=[self tableView:tableView heightForFooterInSection:section];
-    UIView *container=[[UIView alloc] initWithFrame:CGRectMake(0,0,width,footerHeight)];
-    UILabel *heading=[[UILabel alloc] initWithFrame:CGRectMake(leading,6,bodyWidth,18)];
-    heading.text=@"隐私说明";
-    heading.font=[UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-    heading.textColor=UIColor.whiteColor;
-    heading.accessibilityTraits|=UIAccessibilityTraitHeader;
-    [container addSubview:heading];
-    UILabel *body=[UILabel new];
-    body.text=RPPrivacyDeclaration();
-    body.font=[UIFont systemFontOfSize:13];
-    body.textColor=UIColor.secondaryLabelColor;
-    body.numberOfLines=0;
-    body.frame=CGRectMake(leading,bodyTop,bodyWidth,[self privacyBodyHeightForWidth:bodyWidth]);
-    [container addSubview:body];
-    return container;
-}
-- (CGFloat)tableView:(UITableView *)tableView heightForFooterInSection:(NSInteger)section {
-    if (section != 3) return UITableViewAutomaticDimension;
-    return 36+[self privacyBodyHeightForWidth:[self privacyFooterTextWidthForTableView:tableView]];
 }
 - (UITableViewCell *)tableView:(__unused UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
@@ -692,10 +646,6 @@ static NSString *RPPrivacyDeclaration(void) {
         field.translatesAutoresizingMaskIntoConstraints = NO;
         [cell.contentView addSubview:field];
         [NSLayoutConstraint activateConstraints:@[[field.leadingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.leadingAnchor], [field.trailingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.trailingAnchor], [field.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:8], [field.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-8]]];
-    } else if (path.section == 3) {
-        cell.textLabel.text = @[@"查看运行诊断", @"导出诊断"][path.row];
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
     }
     return cell;
 }
@@ -718,22 +668,6 @@ static NSString *RPPrivacyDeclaration(void) {
         [self presentViewController:picker animated:YES completion:nil];
         return;
     }
-    if (path.section != 3) return;
-    if (path.row == 0) {
-        UIViewController *details = [UIViewController new];
-        details.title = @"运行诊断";
-        UITextView *text = [UITextView new];
-        text.editable = NO; text.selectable = YES;
-        text.text = self.diagnostics; text.font = [UIFont systemFontOfSize:14];
-        text.backgroundColor = UIColor.systemBackgroundColor;
-        details.view = text;
-        [self.navigationController pushViewController:details animated:YES];
-        return;
-    }
-    UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[self.diagnostics ?: @"无诊断"] applicationActivities:nil];
-    share.popoverPresentationController.sourceView = self.view;
-    share.popoverPresentationController.sourceRect = CGRectMake(20, 100, 1, 1);
-    [self presentViewController:share animated:YES completion:nil];
 }
 - (void)message:(NSString *)message {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"回复助手" message:message preferredStyle:UIAlertControllerStyleAlert];
@@ -1301,7 +1235,7 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
             p.inlineReplies=@[];
             [p.replyBar showReplies:@[] status:allowsNewline ? @"微信未接管发送键，草稿已保留，请手动发送" : @"已交给微信发送键处理，请核对消息是否发出" busy:NO];
         }
-        else [p notice:@"已填入草稿；未识别微信发送控件或发送键，请手动发送。可导出诊断进一步适配。"];
+        else [p notice:@"已填入草稿；未识别微信发送控件或发送键，请手动发送。"];
         if(!wasFocused && p.routeEpoch==epoch) [editor resignFirstResponder];
     });
 }
@@ -1313,7 +1247,6 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
     RPSettings *settings = [[RPSettings alloc] initWithStyle:UITableViewStyleInsetGrouped];
     settings.edgesForExtendedLayout=UIRectEdgeNone;
     settings.session=RPSession(self.chat);
-    settings.diagnostics = [self report];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:settings];
     if(unlock) {
         [settings loadViewIfNeeded];
@@ -1334,31 +1267,6 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
 - (void)settings { [self presentSettingsForUnlock:NO]; }
 - (void)unlockChat { [self presentSettingsForUnlock:YES]; }
 
-- (NSString *)report {
-    NSString *session = RPSession(self.chat);
-    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
-    NSMutableArray *loaded=[NSMutableArray array];
-    for(uint32_t i=0;i<_dyld_image_count();i++) {
-        const char *name=_dyld_get_image_name(i);
-        NSString *file=name ? [[NSString stringWithUTF8String:name] lastPathComponent] : @"";
-        NSString *normalized=file.lowercaseString;
-        if ([normalized containsString:@"xqreplyprobe"] || [normalized containsString:@"wechatreplyprobe"]) [loaded addObject:file];
-    }
-    UITextView *composer=RPComposer(self.chat);
-    NSString *sending=[NSString stringWithFormat:@"加载的插件文件：%@\n发送适配：returnKeyType=%ld；delegate=%@；支持换行事件=%@",
-        [loaded componentsJoinedByString:@", "],(long)composer.returnKeyType,NSStringFromClass([composer.delegate class]),
-        [composer.delegate respondsToSelector:@selector(textView:shouldChangeTextInRange:replacementText:)] ? @"是" : @"否"];
-
-    NSMutableArray *classes = [NSMutableArray array];
-    for (UITextView *view in RPEditors(self.chat.view)) [classes addObject:NSStringFromClass(view.class)];
-    return [NSString stringWithFormat:@"建议栏：%@\n消息读取 %@\n页面路径 %@\n插件 %@：已加载\niOS %@\n微信 %@ (%@)\n聊天页 %@\n会话 %@\n可见编辑器 %@\n焦点编辑器 %@\n%@\n%@\n%@",
-        self.replyBarDiagnostics ?: @"尚未检查",
-        self.messageSummary ?: @"尚未测试", self.visiblePath ?: @"尚未识别", RPVersion, UIDevice.currentDevice.systemVersion, info[@"CFBundleShortVersionString"] ?: @"?",
-        info[@"CFBundleVersion"] ?: @"?", NSStringFromClass(self.chat.class),
-        session.length ? @"已识别（标识仅在此面板单独查看）" : @"未识别；手动草稿使用当前页面输入框",
-        classes.count ? [classes componentsJoinedByString:@", "] : @"无",
-        self.focused ? NSStringFromClass(self.focused.class) : @"无，请先点击微信输入框", self.lastResult, sending, self.generationTiming ?: @"生成耗时：尚无记录"];
-}
 - (void)open {
     UIViewController *top = RPTop(RPWindow().rootViewController);
     if ([top isKindOfClass:RPAssistant.class] || [top isKindOfClass:RPMessagePreview.class] || [top isKindOfClass:UIAlertController.class] || [top isKindOfClass:RPSettings.class] ||
@@ -1423,7 +1331,7 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
         NSString *stamp = [record[@"time"] unsignedLongLongValue] ? [format stringFromDate:[NSDate dateWithTimeIntervalSince1970:[record[@"time"] doubleValue]]] : @"时间未知";
         [preview appendFormat:@"[%@] %@\n%@\n\n",stamp,role,record[@"text"]];
     }
-    if (![snapshot[@"messages"] count]) [preview appendString:@"尚未读取到文字消息。请关闭预览，在聊天中上下滚动加载消息后重试；如仍为空，请从设置导出诊断。"];
+    if (![snapshot[@"messages"] count]) [preview appendString:@"尚未读取到文字消息。请关闭预览，在聊天中上下滚动加载消息后重试；如仍为空，请在聊天中继续滚动加载。"];
     RPMessagePreview *vc = [RPMessagePreview new]; vc.previewText = preview;
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     self.replyPanelModal=nav;
@@ -1456,7 +1364,7 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
     editor.selectedRange = NSMakeRange(before.length, 0);
     [editor insertText:sample];
     BOOL matches = [editor.text isEqualToString:[before stringByAppendingString:sample]];
-    self.lastResult = matches ? @"草稿：文本回读一致；请检查是否可编辑、发送按钮及切换会话后的保留情况" : @"草稿：回读不一致，请检查输入框并导出诊断";
+    self.lastResult = matches ? @"草稿：文本回读一致；请检查是否可编辑、发送按钮及切换会话后的保留情况" : @"草稿：回读不一致，请检查输入框";
     os_log(OS_LOG_DEFAULT, "XQReplyProbe draft readback: %{public}s", matches ? "matched" : "mismatch");
     if (!matches) { [self notice:self.lastResult]; return; }
     UILabel *toast = [UILabel new];
