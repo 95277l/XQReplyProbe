@@ -6,7 +6,6 @@
 @property(nonatomic,strong) NSArray<UIButton *> *choices;
 @property(nonatomic,strong) UIButton *refresh;
 @property(nonatomic,strong) UIButton *settings;
-@property(nonatomic,strong) UIButton *context;
 @property(nonatomic,strong) UILabel *usage;
 @property(nonatomic,strong) UILabel *footerHint;
 @property(nonatomic,strong) UIView *stateCard;
@@ -52,7 +51,6 @@
         self.style.contentHorizontalAlignment=UIControlContentHorizontalAlignmentLeft;
         self.refresh=[self action:@"换一批" selector:@selector(refreshTapped)];
         self.refresh.contentHorizontalAlignment=UIControlContentHorizontalAlignmentRight;
-        self.context=[self iconAction:@"text.bubble" label:@"上下文" selector:@selector(contextTapped)];
         self.settings=[self iconAction:@"gearshape" label:@"设置" selector:@selector(settingsTapped)];
         self.stateCard=[UIView new];
         self.stateCard.backgroundColor=UIColor.tertiarySystemGroupedBackgroundColor;
@@ -107,7 +105,6 @@
 - (void)refreshTapped { if(self.onRefresh) self.onRefresh(); }
 - (void)unlockTapped { if(self.onUnlock) self.onUnlock(); }
 - (void)settingsTapped { if(self.onSettings) self.onSettings(); }
-- (void)contextTapped { if(self.onContext) self.onContext(); }
 - (CGFloat)stateCardHeightForWidth:(CGFloat)width {
     CGFloat textWidth=MAX(1,width-70);
     CGFloat detailHeight=ceil([self.stateDetail sizeThatFits:CGSizeMake(textWidth,CGFLOAT_MAX)].height);
@@ -156,7 +153,7 @@
     CGFloat compactWidth=MIN(MAX(0,w-16),MAX(156,ceil(self.compact.intrinsicContentSize.width)));
     self.compact.hidden=expanded;
     self.compact.frame=CGRectMake((w-compactWidth)/2,10,compactWidth,44);
-    self.toggle.hidden=self.title.hidden=self.refresh.hidden=self.context.hidden=self.settings.hidden=self.style.hidden=!expanded;
+    self.toggle.hidden=self.title.hidden=self.refresh.hidden=self.settings.hidden=self.style.hidden=!expanded;
     BOOL showsUsage=expanded && self.usage.text.length>0;
     self.usage.hidden=self.unlock.hidden=!showsUsage;
     self.footerHint.hidden=!expanded || !self.replies.count;
@@ -170,7 +167,6 @@
     self.title.frame=CGRectMake(8,0,titleWidth,34);
     self.toggle.center=CGPointMake(CGRectGetMaxX(self.title.frame)+6+CGRectGetWidth(self.toggle.frame)/2,17);
     self.settings.frame=CGRectMake(w-38,2,30,30);
-    self.context.frame=CGRectMake(w-74,2,30,30);
     self.style.frame=CGRectMake(8,35,MAX(0,w-108),28);
     self.refresh.frame=CGRectMake(w-92,35,84,28);
     for (NSUInteger index=0; index<self.choices.count; index++) {

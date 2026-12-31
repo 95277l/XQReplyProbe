@@ -7,7 +7,6 @@
 @property(nonatomic,copy) void (^onRefresh)(void);
 @property(nonatomic,copy) void (^onSettings)(void);
 @property(nonatomic,copy) void (^onUnlock)(void);
-@property(nonatomic,copy) void (^onContext)(void);
 @property(nonatomic,copy) void (^onStyle)(void);
 - (void)setStyleName:(NSString *)name;
 - (void)setUsageText:(NSString *)text;

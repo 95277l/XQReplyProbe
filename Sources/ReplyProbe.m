@@ -8,7 +8,7 @@
 #import "RPVoice.h"
 #import "RPReplyBar.h"
 
-static NSString *const RPVersion = @"0.8.37";
+static NSString *const RPVersion = @"0.8.38";
 static NSString *RPCustomGenerationBase(void) {
     NSString *base=[NSUserDefaults.standardUserDefaults stringForKey:@"rp.baseURL"];
     return base ?: @"";
@@ -279,7 +279,7 @@ static NSDictionary *RPSnapshot(UIViewController *chat, BOOL allowAutoVoice) {
     text.font = [UIFont systemFontOfSize:15]; text.backgroundColor = UIColor.systemBackgroundColor;
     text.text = self.previewText; self.view = text;
 }
-- (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
+- (void)close { if (self.navigationController.viewControllers.count > 1) [self.navigationController popViewControllerAnimated:YES]; else [self dismissViewControllerAnimated:YES completion:nil]; }
 @end
 
 // Choose a unique visible WeChat composer without requiring keyboard focus.
@@ -481,6 +481,7 @@ static NSString *RPStyleInstruction(NSString *style) {
 @property(nonatomic, strong) NSArray<UITextField *> *fields;
 @property(nonatomic, strong) UISegmentedControl *protocolChoice;
 @property(nonatomic, strong) UITextField *generationBase;
+@property(nonatomic, copy) void (^onContext)(UIViewController *presenter);
 @end
 @implementation RPSettings
 - (void)viewDidLoad {
@@ -530,7 +531,7 @@ static NSString *RPStyleInstruction(NSString *style) {
 }
 - (NSInteger)numberOfSectionsInTableView:(__unused UITableView *)tableView { return 3; }
 - (NSInteger)tableView:(__unused UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return [@[@1,@4,@1][section] integerValue];
+    return [@[@2,@4,@1][section] integerValue];
 }
 - (NSString *)tableView:(__unused UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     return @[@"使用说明", @"模型服务", @"回复风格"][section];
@@ -543,7 +544,10 @@ static NSString *RPStyleInstruction(NSString *style) {
 - (UITableViewCell *)tableView:(__unused UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)path {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
     cell.selectionStyle = UITableViewCellSelectionStyleNone;
-    if (path.section == 0) { cell.textLabel.text=@"自动转写当前聊天语音"; cell.textLabel.numberOfLines=0; cell.accessoryView=self.autoVoiceTranscription; return cell; }
+    if (path.section == 0) {
+        if (path.row == 0) { cell.textLabel.text=@"自动转写当前聊天语音"; cell.textLabel.numberOfLines=0; cell.accessoryView=self.autoVoiceTranscription; return cell; }
+        cell.textLabel.text=@"聊天上下文"; cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator; cell.selectionStyle=UITableViewCellSelectionStyleDefault; return cell;
+    }
     if (path.section == 1) {
         if (path.row==0) { cell.textLabel.text=@"接口协议"; cell.accessoryView=self.protocolChoice; return cell; }
         UITextField *field=path.row==1 ? self.generationBase : self.fields[path.row-2];
@@ -558,6 +562,10 @@ static NSString *RPStyleInstruction(NSString *style) {
         [NSLayoutConstraint activateConstraints:@[[field.leadingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.leadingAnchor], [field.trailingAnchor constraintEqualToAnchor:cell.contentView.layoutMarginsGuide.trailingAnchor], [field.topAnchor constraintEqualToAnchor:cell.contentView.topAnchor constant:8], [field.bottomAnchor constraintEqualToAnchor:cell.contentView.bottomAnchor constant:-8]]];
     }
     return cell;
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)path {
+    [tableView deselectRowAtIndexPath:path animated:YES];
+    if (path.section == 0 && path.row == 1 && self.onContext) self.onContext(self);
 }
 - (void)message:(NSString *)message {
     UIAlertController *a = [UIAlertController alertControllerWithTitle:@"回复助手" message:message preferredStyle:UIAlertControllerStyleAlert];
@@ -729,7 +737,6 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
     self.replyBar.onRefresh=^{ [weakSelf generateInline:YES]; };
     self.replyBar.onSettings=^{ [weakSelf settings]; };
     self.replyBar.onUnlock=^{ [weakSelf unlockChat]; };
-    self.replyBar.onContext=^{ [weakSelf readMessages]; };
     self.replyBar.onStyle=^{ [weakSelf chooseStyle]; };
     self.replyBar.onSend=^(NSString *text) { [weakSelf sendSuggestion:text]; };
     self.replyBar.onSelect=^(NSString *text) {
@@ -1123,6 +1130,8 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
     RPSettings *settings = [[RPSettings alloc] initWithStyle:UITableViewStyleInsetGrouped];
     settings.edgesForExtendedLayout=UIRectEdgeNone;
     settings.session=RPSession(self.chat);
+    __weak RPProbe *weakSelf=self;
+    settings.onContext=^(UIViewController *presenter) { [weakSelf readMessagesFrom:presenter]; };
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:settings];
     UINavigationBarAppearance *appearance=[UINavigationBarAppearance new];
     [appearance configureWithOpaqueBackground];
@@ -1181,12 +1190,10 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
     nav.modalInPresentation = YES;
     [chat presentViewController:nav animated:YES completion:nil];
 }
-- (void)readMessages {
-    if (self.replyPanelModal) return;
-    UIViewController *top = RPTop(RPWindow().rootViewController);
-    if ([top isKindOfClass:UIAlertController.class] || top.navigationController.presentingViewController) return;
-    UIViewController *chat = RPFindChat(RPWindow());
-    if (!chat || chat.presentedViewController) return;
+- (void)readMessagesFrom:(UIViewController *)presenter {
+    UIViewController *chat = RPFindChat(RPWindow()) ?: self.chat;
+    if (!chat) return;
+    if (!presenter && chat.presentedViewController) return;
     NSString *session = RPSession(chat);
     NSDictionary *snapshot = [self capture:chat];
     self.messageSummary = snapshot[@"summary"];
@@ -1204,6 +1211,7 @@ static NSDictionary *RPConfigWithStyle(NSDictionary *config, NSString *session) 
     }
     if (![snapshot[@"messages"] count]) [preview appendString:@"尚未读取到文字消息。请关闭预览，在聊天中上下滚动加载消息后重试；如仍为空，请在聊天中继续滚动加载。"];
     RPMessagePreview *vc = [RPMessagePreview new]; vc.previewText = preview;
+    if (presenter.navigationController) { [presenter.navigationController pushViewController:vc animated:YES]; return; }
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     self.replyPanelModal=nav;
     [chat presentViewController:nav animated:YES completion:nil];
