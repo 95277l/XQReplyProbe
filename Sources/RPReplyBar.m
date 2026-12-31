@@ -101,7 +101,7 @@
 }
 - (CGFloat)preferredHeightForWidth:(CGFloat)width {
     if (!self.toggle.on) return 64;
-    CGFloat chrome = self.replies.count || self.usage.text.length ? 62 : 46;
+    CGFloat chrome = self.replies.count || self.usage.text.length ? 92 : 76;
     return chrome + (self.replies.count ? 50 * self.replies.count : [self stateCardHeightForWidth:width]+4);
 }
 - (void)showGenerationFailure:(NSString *)status {
@@ -155,15 +155,15 @@
     self.title.frame=CGRectMake(8,0,titleWidth,34);
     self.toggle.center=CGPointMake(CGRectGetMaxX(self.title.frame)+6+CGRectGetWidth(self.toggle.frame)/2,17);
     self.settings.frame=CGRectMake(w-38,2,30,30);
-    self.refresh.frame=CGRectMake(w-130,2,84,30);
+    self.refresh.frame=CGRectMake(w-92,35,84,28);
     for (NSUInteger index=0; index<self.choices.count; index++) {
         UIButton *choice=self.choices[index];
         choice.hidden=!expanded || index>=self.replies.count;
-        choice.frame=CGRectMake(8,38+index*50,MAX(0,w-16),44);
+        choice.frame=CGRectMake(8,68+index*50,MAX(0,w-16),44);
         choice.accessibilityHint=self.lacksTextComposer ? @"切回键盘后可填入或发送" : @"点击填入输入框，长按可直接发送";
     }
     CGFloat cardHeight=[self stateCardHeightForWidth:w];
-    self.stateCard.frame=CGRectMake(8,38,MAX(0,w-16),cardHeight);
+    self.stateCard.frame=CGRectMake(8,68,MAX(0,w-16),cardHeight);
     self.stateIcon.frame=CGRectMake(10,19,24,24);
     self.spinner.center=CGPointMake(22,31);
     CGFloat detailWidth=MAX(0,CGRectGetWidth(self.stateCard.bounds)-54);
